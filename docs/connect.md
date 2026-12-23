@@ -40,17 +40,17 @@ In a separate project, use the same Git source for all auth crates. Commit the
 resolved `Cargo.lock`. The verifier has its own repository and release tag.
 
 ```sh
-cargo add oxi-auth-core --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth
-cargo add oxi-auth-pg --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth
-cargo add oxi-auth-providers --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth
-cargo add oxi-auth-axum --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth
+cargo add oxi-auth-core --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth --tag v1.0.0
+cargo add oxi-auth-pg --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth --tag v1.0.0
+cargo add oxi-auth-providers --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth --tag v1.0.0
+cargo add oxi-auth-axum --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth --tag v1.0.0
 ```
 
 Only add these dependencies if you use the corresponding sections.
 
 ```sh
 # For a host that lends its own tenant transactions (section 12)
-cargo add oxi-auth-rls --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth
+cargo add oxi-auth-rls --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth --tag v1.0.0
 # For the separate verification service (section 10)
 cargo add oxi-auth-verify --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth-verify --tag v0.4.0 --features axum
 ```

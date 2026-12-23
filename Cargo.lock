@@ -2895,7 +2895,7 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "oxi-auth-axum"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -2936,7 +2936,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-compat"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "oxi-auth-core",
@@ -2951,7 +2951,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-core"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "argon2 0.5.3",
  "aws-lc-rs",
@@ -2984,7 +2984,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-journal"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
@@ -3009,7 +3009,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-pg"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "oxi-auth-core",
@@ -3026,7 +3026,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-providers"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "aws-lc-rs",
  "base64 0.22.1",
@@ -3061,7 +3061,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-rls"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "serde",
@@ -3074,7 +3074,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-server"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3106,7 +3106,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-valkey"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "oxi-auth-core",
  "redis",

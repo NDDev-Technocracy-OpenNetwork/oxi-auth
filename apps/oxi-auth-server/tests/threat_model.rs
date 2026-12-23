@@ -1166,6 +1166,20 @@ fn versioning_doc_and_cross_links_satisfy_contract() {
     let repo = root();
     let versioning =
         std::fs::read_to_string(repo.join("docs/versioning.md")).expect("read docs/versioning.md");
+    let version = env!("CARGO_PKG_VERSION");
+    let client: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(repo.join("packages/oxi-auth-react/package.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(client["version"], version);
+    assert_eq!(client["private"], true);
+    assert!(versioning.contains(&format!("`v{version}`")));
+    let changelog = std::fs::read_to_string(repo.join("CHANGELOG.md")).unwrap();
+    assert!(
+        changelog
+            .lines()
+            .any(|line| line == format!("## {version}"))
+    );
     assert!(
         !versioning.contains('\u{2014}') && !versioning.contains('\u{2013}'),
         "docs/versioning.md must not contain em-dashes or en-dashes"

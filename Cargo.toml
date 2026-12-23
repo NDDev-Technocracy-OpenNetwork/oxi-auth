@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "Apache-2.0"
@@ -96,9 +96,9 @@ wiremock = "0.6.5"
 xorf = { version = "0.13.0", default-features = false, features = ["binary-fuse"] }
 zeroize = { version = "1.8", features = ["derive"] }
 
-oxi-auth-core = { version = "0.2.1", path = "crates/oxi-auth-core" }
-oxi-auth-journal = { version = "0.2.1", path = "crates/oxi-auth-journal" }
-oxi-auth-pg = { version = "0.2.1", path = "crates/oxi-auth-pg" }
-oxi-auth-valkey = { version = "0.2.1", path = "crates/oxi-auth-valkey" }
-oxi-auth-providers = { version = "0.2.1", path = "crates/oxi-auth-providers" }
-oxi-auth-axum = { version = "0.2.1", path = "crates/oxi-auth-axum" }
+oxi-auth-core = { version = "1.0.0", path = "crates/oxi-auth-core" }
+oxi-auth-journal = { version = "1.0.0", path = "crates/oxi-auth-journal" }
+oxi-auth-pg = { version = "1.0.0", path = "crates/oxi-auth-pg" }
+oxi-auth-valkey = { version = "1.0.0", path = "crates/oxi-auth-valkey" }
+oxi-auth-providers = { version = "1.0.0", path = "crates/oxi-auth-providers" }
+oxi-auth-axum = { version = "1.0.0", path = "crates/oxi-auth-axum" }

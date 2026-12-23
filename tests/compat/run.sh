@@ -78,7 +78,7 @@ if [[ -z "$previous" ]] && git remote get-url origin >/dev/null 2>&1; then
     fi
 fi
 # A clone without tags must not pass for a project without releases.
-if [[ -z "$previous" && "$version" != 0.2.1 ]]; then
+if [[ -z "$previous" && "$version" != 1.0.0 ]]; then
     echo "FAIL: version $version, but no earlier release tag is here; fetch the tags" >&2
     exit 1
 fi

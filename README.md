@@ -2,6 +2,22 @@ Part of the **oxi** open-source family ([oxi-auth](https://github.com/NDDev-Tech
 
 # oxi-auth
 
+## Stable release
+
+Download [Oxi Auth 1.0.0](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth/releases/tag/v1.0.0) for the Linux x86_64 server, the separate React package and checksums. The server is tested on Ubuntu 24.04 with glibc. Other server platforms are unverified. Use the signed Git tag `v1.0.0` for the seven Rust libraries. The default verifier is [Oxi Auth Verify 0.4.0](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth-verify/releases/tag/v0.4.0).
+
+Verify the tag with your trusted signing key and check the files before installation.
+
+```sh
+git tag -v v1.0.0
+sha256sum --check --strict SHA256SUMS
+for file in oxi-auth-server-v1.0.0-x86_64-unknown-linux-gnu.tar.gz oxi-auth-react-v1.0.0.tgz SHA256SUMS; do
+  gh attestation verify "$file" --repo NDDev-Technocracy-OpenNetwork/oxi-auth --source-ref refs/tags/v1.0.0
+done
+```
+
+For a source build, check out `v1.0.0` and run `cargo build --release --locked -p oxi-auth-server` on the tested platform. For React 19, run `bun add ./oxi-auth-react-v1.0.0.tgz` in your application. Read the [upgrade notes](CHANGELOG.md) and [connection guide](docs/connect.md) before deployment.
+
 [![CI](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth/actions/workflows/ci.yaml/badge.svg)](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth/actions/workflows/ci.yaml)
 [![CodeQL](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth/actions/workflows/codeql.yaml/badge.svg)](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth/actions/workflows/codeql.yaml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)

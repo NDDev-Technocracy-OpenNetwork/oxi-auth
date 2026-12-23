@@ -2266,7 +2266,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "oxi-auth-axum"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "axum",
  "chrono",
@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-core"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "argon2 0.5.3",
  "aws-lc-rs",
@@ -2326,7 +2326,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-pg"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "oxi-auth-core",
@@ -2341,7 +2341,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-providers"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2371,7 +2371,7 @@ dependencies = [
 
 [[package]]
 name = "oxi-auth-rls"
-version = "0.2.1"
+version = "1.0.0"
 dependencies = [
  "chrono",
  "serde",

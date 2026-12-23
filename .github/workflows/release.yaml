@@ -60,6 +60,7 @@ jobs:
       attestations: write
     env:
       BUNDLE: "oxi-auth-server-${{ github.ref_name }}-x86_64-unknown-linux-gnu"
+      REACT: "oxi-auth-react-${{ github.ref_name }}.tgz"
     steps:
       - name: Check out the verified commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,13 +78,23 @@ jobs:
           version=$(cargo metadata --locked --no-deps --format-version 1 |
             jq -er '.packages[] | select(.name == "oxi-auth-server") | .version')
           [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          jq -e --arg version "$version" '.version == $version and .private == true' packages/oxi-auth-react/package.json
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Build the React package from its lockfile
+        working-directory: packages/oxi-auth-react
+        run: |
+          bun install --frozen-lockfile
+          bun run build --sourceMap false --declarationMap false
 
       - name: Build the server on Ubuntu 24.04
         env:
           CARGO_INCREMENTAL: "0"
         run: cargo build --release --locked --bin oxi-auth-server --target-dir target
 
-      - name: Package the server and checksums
+      - name: Package the server, React client and checksums
         id: package
         shell: bash
         run: |
@@ -92,7 +103,10 @@ jobs:
           cp target/release/oxi-auth-server LICENSE NOTICE README.md "$RUNNER_TEMP/$BUNDLE/"
           python3 scripts/release-notices.py > "$RUNNER_TEMP/$BUNDLE/THIRD-PARTY.txt"
           tar -C "$RUNNER_TEMP" -czf "dist/$BUNDLE.tar.gz" "$BUNDLE"
-          (cd dist && sha256sum "$BUNDLE.tar.gz" > SHA256SUMS)
+          mkdir "$RUNNER_TEMP/package"
+          cp -r packages/oxi-auth-react/{dist,package.json} LICENSE NOTICE "$RUNNER_TEMP/package/"
+          tar -C "$RUNNER_TEMP" -czf "dist/$REACT" package
+          (cd dist && sha256sum "$BUNDLE.tar.gz" "$REACT" > SHA256SUMS)
 
       - name: Verify the checksums and run the archived server
         id: smoke
@@ -111,13 +125,24 @@ jobs:
           cmp target/release/oxi-auth-server "$server"
           version=$("$server" --version)
           [[ "$version" == "oxi-auth-server ${GITHUB_REF_NAME#v}" ]]
+          tar -C "$unpack" -xzf "dist/$REACT"
+          diff -r packages/oxi-auth-react/dist "$unpack/package/dist"
+          cmp packages/oxi-auth-react/package.json "$unpack/package/package.json"
+          cmp LICENSE "$unpack/package/LICENSE"
+          cmp NOTICE "$unpack/package/NOTICE"
+          test -s "$unpack/package/dist/index.d.ts"
+          mkdir "$unpack/node_modules"
+          mv "$unpack/package" "$unpack/node_modules/oxi-auth-react"
+          ln -s "$PWD/packages/oxi-auth-react/node_modules/react" "$unpack/node_modules/react"
+          (cd "$unpack" && bun -e 'import {AuthClient, useSignInFlow} from "oxi-auth-react"; if (typeof AuthClient !== "function" || typeof useSignInFlow !== "function") process.exit(1)')
 
-      - name: Attest both release files
+      - name: Attest each archive and the checksums
         id: attest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             dist/${{ env.BUNDLE }}.tar.gz
+            dist/${{ env.REACT }}
             dist/SHA256SUMS
           create-storage-record: false
 
@@ -130,12 +155,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          files=("dist/$BUNDLE.tar.gz" dist/SHA256SUMS)
+          files=("dist/$BUNDLE.tar.gz" "dist/$REACT" dist/SHA256SUMS)
           for file in "${files[@]}"; do
             gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --bundle "$PROVENANCE" \
               --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
           done
           gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" |
             jq -e '.object.type == "tag" and .object.sha == env.TAG_SHA'
-          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes \
-            --notes "Server built on Ubuntu 24.04 (x86_64). Install Rust libraries from the signed Git tag $GITHUB_REF_NAME."
+          awk -v version="${GITHUB_REF_NAME#v}" '/^## / {printing = ($2 == version); next} printing' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[[:alnum:]]' "$RUNNER_TEMP/notes.md"
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag \
+            --title "Oxi Auth $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"
