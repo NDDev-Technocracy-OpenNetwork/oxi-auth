@@ -460,23 +460,35 @@ fn an_address_becomes_a_former_one_and_back() {
 }
 
 #[test]
-fn the_password_keeps_its_number() {
+fn reimport_advances_the_password_version_only_when_it_writes_the_password() {
     let mut world = World::new();
     let mut dana = world.record(1, "dana");
     dana.password_version = Some(7);
     world.import(&dana).unwrap();
     assert_eq!(world.here(&dana).password_version, Some(7));
-    // The older system has ended its old tokens and left the password as it was.
-    dana.password_version = Some(8);
+
+    // A new hash with a lower source version still advances the local counter.
+    dana.password = ImportedPassword::from_hash(HASHES[1]);
+    dana.password_version = Some(4);
     let answer = world.import(&dana).unwrap();
     assert!(answer.changes.signs_out);
     assert_eq!(world.here(&dana).password_version, Some(8));
-    world.here(&dana).password_version = Some(9);
+    assert_eq!(world.import(&dana).unwrap().result, ImportResult::Unchanged);
+    assert_eq!(world.here(&dana).password_version, Some(8));
+
+    // A change to the source version alone also counts.
     dana.password_version = Some(12);
+    assert!(world.import(&dana).unwrap().changes.signs_out);
+    assert_eq!(world.here(&dana).password_version, Some(12));
+
+    // The person changed the password here after the last import.
+    world.here(&dana).password_version = Some(13);
+    dana.password_version = Some(15);
     assert_eq!(
         world.import(&dana).unwrap().kept,
         BTreeSet::from([Part::Password])
     );
+    assert_eq!(world.here(&dana).password_version, Some(13));
 }
 
 #[test]
