@@ -2,18 +2,23 @@ Part of the **oxi** open-source family ([oxi-auth](https://github.com/NDDev-Tech
 
 # oxi-auth
 
+See the [project map and deployment checklist](docs/project-map.md) for the files to keep, first staff sign-in, site switching, rollback and database recovery. The stable release is [v1.0.0](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth/releases/tag/v1.0.0). Changes on `main` do not update an installed application.
+
 ## Stable release
 
 Download [Oxi Auth 1.0.0](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth/releases/tag/v1.0.0) for the Linux x86_64 server, the separate React package and checksums. The server is tested on Ubuntu 24.04 with glibc. Other server platforms are unverified. Use the signed Git tag `v1.0.0` for the seven Rust libraries. The default verifier is [Oxi Auth Verify 0.4.0](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth-verify/releases/tag/v0.4.0).
 
-Verify the tag with your trusted signing key and check the files before installation.
+Verify the tag in a source checkout with your trusted signing key. In a clean download directory, verify the provenance of the two archives and the checksum list before checking the files.
 
 ```sh
+set -eu
 git tag -v v1.0.0
-sha256sum --check --strict SHA256SUMS
+mkdir oxi-release && cd oxi-release
+gh release download v1.0.0 --repo NDDev-Technocracy-OpenNetwork/oxi-auth
 for file in oxi-auth-server-v1.0.0-x86_64-unknown-linux-gnu.tar.gz oxi-auth-react-v1.0.0.tgz SHA256SUMS; do
   gh attestation verify "$file" --repo NDDev-Technocracy-OpenNetwork/oxi-auth --source-ref refs/tags/v1.0.0
 done
+sha256sum --check --strict SHA256SUMS
 ```
 
 For a source build, check out `v1.0.0` and run `cargo build --release --locked -p oxi-auth-server` on the tested platform. For React 19, run `bun add ./oxi-auth-react-v1.0.0.tgz` in your application. Read the [upgrade notes](CHANGELOG.md) and [connection guide](docs/connect.md) before deployment.

@@ -4,6 +4,7 @@ Pure-Rust hexagonal authentication, session management, OAuth 2.1/OIDC, WebAuthn
 
 ## Documentation Map
 
+- Start with the [project map and recovery checklist](docs/project-map.md). The [published baseline](CHANGELOG.md) uses the separate [verifier](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth-verify/releases/tag/v0.4.0). Keep release and development instructions distinct.
 - Security invariants (read before changing tokens, sessions, keys, or passwords): [docs/invariants.md](docs/invariants.md)
 - Architecture, database layer, lock order, and neighbouring releases: [docs/architecture.md](docs/architecture.md)
 - Embedding guide: [docs/connect.md](docs/connect.md) (`examples/host`)
@@ -22,6 +23,10 @@ Pure-Rust hexagonal authentication, session management, OAuth 2.1/OIDC, WebAuthn
 - `just verify` — Full local CI suite
 
 ## Engineering Rules
+
+Work in a topic branch from `main`. Link a tracking issue to a signed pull request against `main`. Run the affected tests and let [CI](.github/workflows/ci.yaml) check the full change on GitHub-hosted runners. A merged pull request updates the source only. The [release workflow](.github/workflows/release.yaml) requires a verified signed version tag and successful CI. Do not publish packages, move a tag or deploy an application as part of a documentation update.
+
+For changes to login, session or recovery behavior, update the affected guide and negative tests together. Use only synthetic fixtures. Never paste credentials, key material, personal data, access tokens or captured messages into logs or examples.
 
 1. **Rust 2024 & TLS:** TLS exclusively through `rustls` with `aws-lc-rs`. Zero OpenSSL, zero `native-tls`, zero `reqwest::blocking`, zero `unsafe`, zero `#[allow(...)]` or `#[expect(...)]`, and zero `unwrap()`, `expect()`, or `panic!()` in library or handler code.
 2. **Hexagonal borders:** `oxi-auth-core` performs zero I/O.
