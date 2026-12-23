@@ -266,16 +266,24 @@ impl CodeOrder<'_> {
                 RateLimitPolicy::email_code_day(),
             )
         });
-        for (bucket, policy) in limits {
-            enforce_rate_limit(
+        for (index, (bucket, policy)) in limits.iter().enumerate() {
+            if let Err(error) = enforce_rate_limit(
                 state,
-                &bucket,
-                policy,
+                bucket,
+                *policy,
                 Some(tenant),
                 self.route_template,
                 self.now,
             )
-            .await?;
+            .await
+            {
+                // No code has been stored or sent. A refusal at a shared limit must not
+                // spend the allowance of another place. Keep request and failure counts.
+                for (reserved, _) in &limits[..index] {
+                    let _ = state.attempts.give_back(CountKey::recent(reserved)).await;
+                }
+                return Err(error);
+            }
         }
         Ok(())
     }

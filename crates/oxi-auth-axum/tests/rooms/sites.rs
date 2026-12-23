@@ -535,7 +535,10 @@ async fn mfa_mail_limits_follow_places_but_unanswered_sends_are_shared() {
         last = body["email_challenge_id"].clone();
     }
     // A different place cannot draw a fourth unconfirmed letter from this source.
-    assert_eq!(send(hosts[1], &b).await.0, StatusCode::TOO_MANY_REQUESTS);
+    // None of these refusals should consume a send at B.
+    for _ in 0..3 {
+        assert_eq!(send(hosts[1], &b).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
     let letters = letters_to(&env, ALICE).await;
     assert_eq!(letters.len(), 3);
     let complete = async |host: &str, id: &str| {
@@ -552,10 +555,12 @@ async fn mfa_mail_limits_follow_places_but_unanswered_sends_are_shared() {
     };
     assert_eq!(complete(hosts[1], &a).await, StatusCode::UNAUTHORIZED);
     assert_eq!(complete(hosts[1], &b).await, StatusCode::UNAUTHORIZED);
+    // Even at the original place a different sign-in cannot use this code.
+    let alias = login(hosts[3]).await;
+    assert_eq!(complete(hosts[3], &alias).await, StatusCode::UNAUTHORIZED);
     assert_eq!(send(hosts[1], &b).await.0, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(complete(hosts[0], &a).await, StatusCode::OK);
     // An alias shares the original place's spent quota even after successful delivery.
-    let alias = login(hosts[3]).await;
     assert_eq!(
         send(hosts[3], &alias).await.0,
         StatusCode::TOO_MANY_REQUESTS

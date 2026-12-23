@@ -129,6 +129,14 @@ An entry `auth.invitation_role_refused` says that somebody came in by an invitat
 | 409 | `contact_taken` | Another account has already confirmed this contact |
 | 409 | `last_auth_method_guard` | Cannot remove the last remaining authentication method |
 
+### Email delivery and verification
+
+Use the route and the error code together. For `429 rate_limited`, `Retry-After` gives the wait in seconds for the limit reached. Other limits can still apply when it ends.
+
+* **Sending again.** If `/v1/auth/mfa/email/start` or a repeat request for imported address proof at `/v1/auth/login` hits the send limit, no replacement is issued. Keep the IDs from the last successful send. An unspent code remains usable within its original time and attempt limits.
+* **Checking a code.** A 429 from `/v1/auth/email-otp/verify` or `/v1/auth/mfa/complete` gives no assurance that the code can be tried again. A `401 invalid_email_otp` can mean a wrong, exhausted, expired or spent code. Each code allows at most five checks. After five incorrect entries, even the correct code fails.
+* **Time left.** An email code lasts up to 600 seconds. For MFA the original sign-in challenge must also be live (300 seconds by default from the first step). A resend never extends that challenge. Start sign-in again if it expires.
+
 ## Passwords
 
 Refusals from `PasswordGate` name the reason and never repeat the password, account, or project name.

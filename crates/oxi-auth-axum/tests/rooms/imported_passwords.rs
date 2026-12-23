@@ -692,6 +692,77 @@ async fn staff_admin_requires_separate_email_mfa_after_imported_address_proof() 
 }
 
 #[tokio::test]
+async fn staff_admin_address_resend_limit_preserves_the_code_and_leaves_mfa_available() {
+    use crate::support::{EnvOptions, LimitStore};
+
+    let env = TestEnv::start_with(EnvOptions {
+        limits: LimitStore::PostgresOnly,
+        ..EnvOptions::default()
+    })
+    .await;
+    let tenant = env.tenant("staff").await;
+    let app = moved_with(&env, |b| b.sign_in_rules(SignInRules::staff_admin())).await;
+    let now = env.clock.now();
+    let waiting = waiting_person(tenant, ALICE, now);
+    let person = waiting.id;
+    let key = ImportKey::new(&SecretString::new(Uuid::now_v7().to_string())).unwrap();
+    env.pg.import_people(&key, &[waiting], now).await.unwrap();
+    let login = async || {
+        send_json(
+            &app,
+            "POST",
+            "/v1/auth/login",
+            &[],
+            json!({"tenant_id": tenant, "identifier": ALICE, "password": OLD}),
+        )
+        .await
+    };
+    let mut last = Value::Null;
+    for _ in 0..5 {
+        let (status, _, body) = login().await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body["error"] == "address_proof_required");
+        last = body["challenge_id"].clone();
+    }
+    let (status, headers, body) = login().await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(body["error"] == "rate_limited");
+    assert!(body.get("challenge_id").is_none());
+    let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=900).contains(&wait));
+    let letters = letters_to(&env, ALICE).await;
+    assert_eq!(letters.len(), 5);
+    let proof = json!({
+        "challenge_id": last, "purpose": "address_validation",
+        "code": code_in(letters.last().unwrap())
+    });
+    for expected in [StatusCode::OK, StatusCode::UNAUTHORIZED] {
+        let (status, _, _) = send_json(
+            &app,
+            "POST",
+            "/v1/auth/email-otp/verify",
+            &[],
+            proof.clone(),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    assert!(env.pg.sessions_of(person, now).await.unwrap().is_empty());
+    let (status, _, step) = login().await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (status, _, _) = send_json(
+        &app,
+        "POST",
+        "/v1/auth/mfa/email/start",
+        &[],
+        json!({"mfa_challenge_id": step["mfa_challenge_id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(letters_to(&env, ALICE).await.len(), 6);
+}
+
+#[tokio::test]
 async fn staff_admin_can_sign_in_twice_on_each_of_six_sites_after_address_proof() {
     use std::collections::HashSet;
     use std::net::{IpAddr, Ipv4Addr};
