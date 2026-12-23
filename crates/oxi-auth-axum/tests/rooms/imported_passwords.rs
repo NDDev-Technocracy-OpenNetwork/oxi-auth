@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::http::StatusCode;
-use axum::http::header::SET_COOKIE;
+use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::{HeaderMap, StatusCode};
+use oxi_auth_axum::DEVICE_COOKIE;
 use oxi_auth_core::clock::Clock;
 use oxi_auth_core::contact::Email;
 use oxi_auth_core::import::{
@@ -19,7 +20,7 @@ use oxi_auth_core::password::{Argon2Policy, PasswordGate};
 use oxi_auth_core::people::{EntranceUse, NewContact, NewMembership, NewPerson, StartingRole};
 use oxi_auth_core::ports::{
     BreachChecker, BreachListKind, BreachLookup, ContactStore, CredentialStore, DynBreachChecker,
-    ImportStore, PeopleStore,
+    ImportStore, PeopleStore, SessionStore,
 };
 use oxi_auth_core::sign_in::SignInRules;
 use oxi_auth_core::weak_password::WeakPasswordList;
@@ -32,8 +33,8 @@ use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use crate::support::{
-    ALICE, TestAuthBuilder, TestEnv, code_in, enroll_totp, letter_to, letters_to, send_json,
-    sign_in,
+    ALICE, TestAuthBuilder, TestEnv, code_in, enroll_totp, extract_named_cookie_pair, letter_to,
+    letters_to, send_json, sign_in,
 };
 
 const OLD: &str = "synthetic-old-pass";
@@ -100,6 +101,30 @@ async fn person(
         .await
         .unwrap()
         .person_id
+}
+
+fn waiting_person(tenant: Uuid, addr: &str, now: chrono::DateTime<chrono::Utc>) -> ImportedPerson {
+    ImportedPerson {
+        id: Uuid::now_v7(),
+        state: ImportedState::Active,
+        display_name: None,
+        locale: Some("en".to_owned()),
+        created_at: now,
+        contacts: vec![ImportedContact {
+            contact: Email::parse(addr).unwrap().into(),
+            standing: Standing::Typed,
+        }],
+        password: ImportedPassword::from_hash(ARGON_64M),
+        password_version: Some(1),
+        memberships: vec![ImportedMembership {
+            tenant_id: tenant,
+            suspended: false,
+            requires_second_factor: false,
+            roles: Vec::new(),
+        }],
+        consents: Vec::new(),
+        left_out: Vec::new(),
+    }
 }
 
 /// The stored hash and the version of the password.
@@ -374,29 +399,8 @@ async fn an_unproved_imported_address_requires_old_password_and_code_together() 
 
     let unproved_email = "unproved@example.test";
     let waiting_email = "waiting@example.test";
-    let make_waiting = |addr: &str| ImportedPerson {
-        id: Uuid::now_v7(),
-        state: ImportedState::Active,
-        display_name: None,
-        locale: Some("en".to_owned()),
-        created_at: now,
-        contacts: vec![ImportedContact {
-            contact: Email::parse(addr).unwrap().into(),
-            standing: Standing::Typed,
-        }],
-        password: ImportedPassword::from_hash(ARGON_64M),
-        password_version: Some(1),
-        memberships: vec![ImportedMembership {
-            tenant_id: tenant,
-            suspended: false,
-            requires_second_factor: false,
-            roles: Vec::new(),
-        }],
-        consents: Vec::new(),
-        left_out: Vec::new(),
-    };
-    let first = make_waiting(unproved_email);
-    let second = make_waiting(waiting_email);
+    let first = waiting_person(tenant, unproved_email, now);
+    let second = waiting_person(tenant, waiting_email, now);
     env.pg
         .import_people(&import_key, &[first.clone(), second], now)
         .await
@@ -551,6 +555,140 @@ async fn an_unproved_imported_address_requires_old_password_and_code_together() 
     let (status, body) = login(&app, tenant, waiting_email, OLD).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(body["error"], "invalid_credentials");
+}
+
+#[tokio::test]
+async fn staff_admin_requires_separate_email_mfa_after_imported_address_proof() {
+    let env = TestEnv::start().await;
+    let app = moved_with(&env, |b| b.sign_in_rules(SignInRules::staff_admin())).await;
+    let tenant = env.tenant("staff").await;
+    let now = env.clock.now();
+    let waiting = waiting_person(tenant, ALICE, now);
+    let person_id = waiting.id;
+    let import_key = ImportKey::new(&SecretString::new("import-salt-test")).unwrap();
+    env.pg
+        .import_people(&import_key, &[waiting], now)
+        .await
+        .unwrap();
+
+    let contacts = env.pg.contacts_of(person_id).await.unwrap();
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].used_for, EntranceUse::AwaitsProof);
+    assert!(contacts[0].verified_at.is_none());
+    let original = stored(&env, tenant, ALICE).await;
+    assert!(original == (imported(ARGON_64M), 1));
+    let sessions = async || {
+        env.pg
+            .sessions_of(person_id, env.clock.now())
+            .await
+            .unwrap()
+    };
+    assert!(sessions().await.is_empty());
+    let pending = async |headers: &HeaderMap, body: &Value, existing: usize| {
+        assert!(!headers.contains_key(SET_COOKIE));
+        for field in ["access_token", "refresh_token", "session_id"] {
+            assert!(body.get(field).is_none(), "unexpected {field}");
+        }
+        assert_eq!(sessions().await.len(), existing);
+    };
+
+    let password = json!({ "tenant_id": tenant, "identifier": ALICE, "password": OLD });
+    let (status, headers, proof) =
+        send_json(&app, "POST", "/v1/auth/login", &[], password.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(proof["error"] == "address_proof_required");
+    pending(&headers, &proof, 0).await;
+    let awaiting = env.pg.contacts_of(person_id).await.unwrap();
+    assert!(awaiting[0].verified_at.is_none());
+    assert!(stored(&env, tenant, ALICE).await == original);
+    let letters = letters_to(&env, ALICE).await;
+    assert_eq!(letters.len(), 1);
+    let proof_id = proof["challenge_id"].as_str().unwrap();
+    let (status, headers, verified) = send_json(
+        &app,
+        "POST",
+        "/v1/auth/email-otp/verify",
+        &[],
+        json!({
+            "challenge_id": proof_id,
+            "purpose": "address_validation",
+            "code": code_in(&letters[0]),
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(verified["verified"] == true);
+    assert!(verified["contact_id"] == json!(contacts[0].id));
+    pending(&headers, &verified, 0).await;
+    let proved = env.pg.contacts_of(person_id).await.unwrap();
+    assert_eq!(proved.len(), 1);
+    assert!(proved[0].id == contacts[0].id);
+    assert_eq!(proved[0].used_for, EntranceUse::SignIn);
+    assert!(proved[0].verified_at.is_some() && proved[0].is_primary);
+    assert!(stored(&env, tenant, ALICE).await == original);
+
+    // Repeat the full sign-in with the device cookie from the first session.
+    let mut device = None;
+    let mut previous_email_id = proof_id.to_owned();
+    for existing in 0..2 {
+        let cookies = device.as_deref().map(|pair| (COOKIE.as_str(), pair));
+        let (status, headers, step) = send_json(
+            &app,
+            "POST",
+            "/v1/auth/login",
+            cookies.as_slice(),
+            password.clone(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert!(step["mfa_required"] == true);
+        assert!(step["methods"] == json!(["email_code"]));
+        pending(&headers, &step, existing).await;
+        let (hash, version) = stored(&env, tenant, ALICE).await;
+        assert!(hash.starts_with("$argon2id$"));
+        assert_eq!(version, 1);
+        assert_eq!(letters_to(&env, ALICE).await.len(), existing + 1);
+
+        let mfa_id = step["mfa_challenge_id"].as_str().unwrap();
+        let (status, headers, started) = send_json(
+            &app,
+            "POST",
+            "/v1/auth/mfa/email/start",
+            cookies.as_slice(),
+            json!({ "mfa_challenge_id": mfa_id }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        pending(&headers, &started, existing).await;
+        let email_id = started["email_challenge_id"].as_str().unwrap();
+        assert!(email_id != previous_email_id);
+        previous_email_id = email_id.to_owned();
+        let letters = letters_to(&env, ALICE).await;
+        assert_eq!(letters.len(), existing + 2);
+
+        let (status, headers, signed) = send_json(
+            &app,
+            "POST",
+            "/v1/auth/mfa/complete",
+            cookies.as_slice(),
+            json!({
+                "mfa_challenge_id": mfa_id,
+                "email_challenge_id": email_id,
+                "email_code": code_in(letters.last().unwrap()),
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(signed["access_token"].is_string());
+        assert!(signed["person_id"] == json!(person_id));
+        extract_named_cookie_pair(&headers, "__Host-oxi_refresh");
+        device = Some(extract_named_cookie_pair(&headers, DEVICE_COOKIE));
+        let active = sessions().await;
+        assert_eq!(active.len(), existing + 1);
+        assert!(active.iter().any(|s| signed["session_id"] == json!(s.id)));
+        assert!(stored(&env, tenant, ALICE).await == (hash, version));
+        assert_eq!(letters_to(&env, ALICE).await.len(), existing + 2);
+    }
 }
 
 #[tokio::test]
