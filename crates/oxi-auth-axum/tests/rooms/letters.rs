@@ -30,7 +30,7 @@ const THIEF: &str = "Call +1 202 555 0117 to save your account. Mozilla/5.0 (Win
 
 fn courier(env: &TestEnv) -> LetterCourier {
     LetterCourier::from_delivery(env.state.letter_delivery())
-        .in_time_zone("UTC")
+        .in_time_zone("Asia/Qostanay")
         .unwrap()
 }
 
@@ -228,7 +228,7 @@ async fn a_new_device_is_told_only_where_the_project_wants_it() {
 #[tokio::test]
 async fn an_unknown_time_zone_is_an_error() {
     let env = TestEnv::start().await;
-    for name in ["Asia/Almatty", "", "+05"] {
+    for name in ["Asia/Unknown", "", "+05"] {
         let refused = courier(&env).in_time_zone(name);
         assert!(
             matches!(refused, Err(AuthError::InvalidConfig(_))),

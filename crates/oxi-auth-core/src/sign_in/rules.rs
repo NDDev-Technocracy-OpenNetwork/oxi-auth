@@ -119,10 +119,9 @@ impl SignInRules {
         }
     }
 
-    /// Preset for staff and administrative panels: mandatory two-step sign-in with password plus
-    /// email code on every sign-in (`second_step_required = true`, `remember_days = None`),
-    /// refusing bare password-only and bare email-code-only sign-in. Passkey and TOTP remain
-    /// permitted as optional stronger factors.
+    /// Staff sign-in never relies on a remembered device. A password needs an email code
+    /// when no stronger factor is enrolled. TOTP or a passkey takes precedence over email.
+    /// A passkey can also complete sign-in on its own.
     #[must_use]
     pub fn staff_admin() -> Self {
         Self {

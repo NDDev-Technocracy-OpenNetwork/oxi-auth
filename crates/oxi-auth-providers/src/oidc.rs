@@ -229,6 +229,7 @@ impl OAuthIdpClient for PooledOAuthIdpClient {
         expected_nonce: &str,
         now: DateTime<Utc>,
     ) -> AuthResult<VerifiedExternalIdentity> {
+        provider.validate()?;
         validate_code_verifier(provider.code_protection, code_verifier)?;
         let tokens = self
             .exchange_code(provider, code, redirect_uri, code_verifier, now)

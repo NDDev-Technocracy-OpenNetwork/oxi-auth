@@ -251,6 +251,25 @@ describe("Localization (1..N languages), built-in ru/kk/en dictionaries, zero ha
     }
   });
 
+  for (const [code, status, topic] of [
+    ["address_proof_required", 403, /код|code|kod/i],
+    ["challenge_required", 403, /робот|robot/i],
+    ["invalid_dpop_proof", 401, /DPoP/],
+  ] as const) {
+    test(`resolves localized ${code} messages in built-in and custom dictionaries`, () => {
+      const dictionaries = { ...builtInAuthMessages, de: DE_AUTH_MESSAGES, tr: TR_AUTH_MESSAGES };
+      const translations = new Set<string>();
+      for (const [locale, dict] of Object.entries(dictionaries)) {
+        const message = resolveErrorMessage(dict, { code, status });
+        assert.notEqual(message, dict.errors.fallback, locale);
+        assert.equal(message, dict.errors[code], locale);
+        assert.match(message, topic, locale);
+        assert.ok(!translations.has(message), `Duplicate translation for ${locale}`);
+        translations.add(message);
+      }
+    });
+  }
+
   test("validates completeness of built-in ru/kk/en dictionaries, extendMessages overrides, and missing-key detection", () => {
     assert.strictEqual(defaultAuthMessages, builtInAuthMessages);
     assert.deepEqual([...AUTH_BUILTIN_LOCALES], ["ru", "kk", "en"]);

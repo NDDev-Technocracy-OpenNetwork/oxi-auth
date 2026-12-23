@@ -199,12 +199,14 @@ mod tests {
     #[test]
     fn the_zones_are_recent_and_always_there() {
         for zones in [jiff::tz::db(), &TimeZoneDatabase::bundled()] {
-            let west = zones.get("UTC").unwrap();
-            let hours = |second| {
+            // IANA tzdb 2024a moved Asia/Qostanay from UTC+6 to UTC+5 on March 1.
+            let local = zones.get("Asia/Qostanay").unwrap();
+            let utc = zones.get("UTC").unwrap();
+            for (second, hours) in [(1_700_000_000, 6), (1_797_961_500, 5)] {
                 let at = Timestamp::from_second(second).unwrap();
-                west.to_offset(at).seconds() / 3600
-            };
-            assert_eq!((hours(1_700_000_000), hours(1_797_961_500)), (6, 5));
+                assert_eq!(local.to_offset(at).seconds(), hours * 3600);
+                assert_eq!(utc.to_offset(at).seconds(), 0);
+            }
         }
     }
 

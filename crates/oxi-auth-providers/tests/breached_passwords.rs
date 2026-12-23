@@ -86,11 +86,11 @@ async fn simple_reason(gate: &PasswordGate, password: &str) -> Option<SimplePass
 #[tokio::test]
 async fn guessable_passwords_are_refused_with_the_reason() {
     let gate = gate();
-    for (password, reason) in [
+    for (case, (password, reason)) in [
         ("пароль123456789", SimplePasswordReason::KeyboardRow),
         ("ПАРОЛЬ 123 456 789", SimplePasswordReason::KeyboardRow),
-        ("компания123456", SimplePasswordReason::CommonWord),
-        ("Компании2026!", SimplePasswordReason::CommonWord),
+        ("компания123456!", SimplePasswordReason::CommonWord),
+        ("Компании2026!!!", SimplePasswordReason::CommonWord),
         ("йцукенгшщзхъфыва", SimplePasswordReason::KeyboardRow),
         ("qwertyuiopasdfgh", SimplePasswordReason::KeyboardRow),
         ("1q2w3e4r5t6y7u8i", SimplePasswordReason::KeyboardRow),
@@ -130,11 +130,18 @@ async fn guessable_passwords_are_refused_with_the_reason() {
         ("aaaaaaaaaaaaaaaa", SimplePasswordReason::Repetition),
         ("                ", SimplePasswordReason::Repetition),
         ("973586429735864", SimplePasswordReason::Digits),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            password.chars().count() >= oxi_auth_core::password::NIST_MIN_SINGLE_FACTOR_CHARS,
+            "case {case} must reach the simplicity check"
+        );
         assert_eq!(
             simple_reason(&gate, password).await,
             Some(reason),
-            "{password}"
+            "case {case}"
         );
     }
 }

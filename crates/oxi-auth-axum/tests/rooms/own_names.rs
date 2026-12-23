@@ -642,7 +642,7 @@ async fn merged_person_follows_merged_into() {
     let (masked_app, _) = app_with_finder(&env, "card", finder, |b| b.people_rules(masked_rules()));
     let (st, _, body) = start_own(&masked_app, "card", tenant, "OLD-CAROL", None).await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(body["masked_email"], "b***@***.ai");
+    assert_eq!(body["masked_email"], "b***@***.test");
 }
 
 #[tokio::test]
@@ -810,7 +810,7 @@ async fn masked_email_waits_for_finder_and_limits_unknown_names() {
     // Known cards do not consume the network_failures budget.
     let (st, _, body) = start_own(&app, "card", tenant, "AB-100", Some("en")).await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(body["masked_email"], "a***@***.ai");
+    assert_eq!(body["masked_email"], "a***@***.test");
     assert_eq!(body["expires_in_secs"], 600);
     let challenge_id = body["challenge_id"].as_str().unwrap();
     // Letter was already delivered before the response returned.
@@ -818,7 +818,7 @@ async fn masked_email_waits_for_finder_and_limits_unknown_names() {
     assert_eq!(letters.len(), 1);
     let (st, _, second_known) = start_own(&app, "card", tenant, "AB-100", Some("en")).await;
     assert_eq!(st, StatusCode::OK, "{second_known}");
-    assert_eq!(second_known["masked_email"], "a***@***.ai");
+    assert_eq!(second_known["masked_email"], "a***@***.test");
     let verified = check_code(
         &env.pg,
         challenge_id,
@@ -1070,7 +1070,7 @@ async fn only_from_trusted_blocks_untrusted_own_name_in_silent_and_masked_modes(
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{body}");
-    assert_eq!(body["masked_email"], "a***@***.ai");
+    assert_eq!(body["masked_email"], "a***@***.test");
     assert_eq!(letters_to(&env, ALICE).await.len(), 1);
 
     let (silent_app2, silent_bg2) =

@@ -102,7 +102,7 @@ async fn add_and_prove_email(env: &TestEnv, tenant: Uuid, bearer: &str, email: &
 
 fn courier(env: &TestEnv) -> LetterCourier {
     LetterCourier::from_delivery(env.state.letter_delivery())
-        .in_time_zone("UTC")
+        .in_time_zone("Asia/Qostanay")
         .unwrap()
 }
 

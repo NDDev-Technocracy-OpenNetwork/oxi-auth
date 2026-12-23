@@ -65,7 +65,10 @@ export const DE_AUTH_MESSAGES: AuthMessages = extendMessages(EN_AUTH_MESSAGES, {
     privacyNotice: "Personenbezogene Daten werden gemäß der Datenschutzrichtlinie verarbeitet.",
   },
   errors: {
+    address_proof_required: "Geben Sie zur Anmeldung den Code aus der E-Mail ein.",
+    challenge_required: "Bestätigen Sie, dass Sie kein Roboter sind, um fortzufahren.",
     invalid_credentials: "Ungültige Anmeldedaten.",
+    invalid_dpop_proof: "Die DPoP-Prüfung für diese Anfrage ist fehlgeschlagen.",
     screen_pin_warning: "Falsche Bildschirm-PIN. Warnung: nur noch wenige Versuche.",
     screen_pin_paused: "Zu viele falsche PIN-Versuche. Bitte warten Sie vor dem nächsten Versuch.",
     unknown_site: "Unbekannte Website-Adresse für diesen Authentifizierungsserver.",
@@ -90,7 +93,10 @@ export const TR_AUTH_MESSAGES: AuthMessages = extendMessages(EN_AUTH_MESSAGES, {
     subtitle: "Bir giriş yöntemi seçin",
   },
   errors: {
+    address_proof_required: "Giriş yapmak için e-posta adresinize gönderilen kodu girin.",
+    challenge_required: "Devam etmek için robot olmadığınızı doğrulayın.",
     invalid_credentials: "Geçersiz kimlik bilgileri.",
+    invalid_dpop_proof: "Bu istek için DPoP doğrulaması başarısız oldu.",
     fallback: "İstek tamamlanamadı. Lütfen daha sonra tekrar deneyin.",
   },
 });

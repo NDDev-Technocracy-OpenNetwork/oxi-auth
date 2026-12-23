@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
-import { AuthApiError, AuthClient, parseRetryAfter } from "../src/index.ts";
+import { AuthApiError, AuthClient, parseAttemptsLeft, parseRetryAfter } from "../src/index.ts";
 import { type MockAuthServer, startMockAuthServer } from "./mockServer.ts";
 
 let server: MockAuthServer | null = null;
@@ -11,6 +11,35 @@ afterEach(async () => {
 });
 
 describe("AuthClient", () => {
+  test("preserves the base path and removes only trailing slashes", async () => {
+    const urls: string[] = [];
+    for (const baseUrl of ["https://app.example/a//b///", "https://app.example/a//b", "///"]) {
+      const client = new AuthClient({
+        baseUrl,
+        fetch: async (input) => {
+          urls.push(String(input));
+          return Response.json({});
+        },
+      });
+      await client.getMe();
+    }
+    assert.deepEqual(urls, [
+      "https://app.example/a//b/v1/auth/me",
+      "https://app.example/a//b/v1/auth/me",
+      "/v1/auth/me",
+    ]);
+  });
+
+  test("reads a final decimal count while giving structured and labelled counts priority", () => {
+    assert.equal(parseAttemptsLeft({ attempts_left: 0, message: "remaining 9" }), 0);
+    assert.equal(parseAttemptsLeft({ message: "attempts left: 2, retry in 30" }), 2);
+    assert.equal(parseAttemptsLeft({ message: "remaining 0012 \n" }), 12);
+    assert.equal(parseAttemptsLeft({ message: "0" }), 0);
+    for (const message of ["", "  ", "remaining", "15 attempts", "99.", "9".repeat(400)]) {
+      assert.equal(parseAttemptsLeft({ message }), undefined);
+    }
+  });
+
   test("sends credentials include, bearer token, tenant header, device mark (including empty first-request header), and trusted computer header", async () => {
     const seenCredentials: Array<RequestCredentials | undefined> = [];
     const receivedMarks: string[] = [];

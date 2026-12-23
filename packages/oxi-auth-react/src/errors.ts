@@ -10,6 +10,7 @@ export const AUTH_SERVER_ERROR_CODES = [
   "account_inactive",
   "actor_inactive",
   "address_not_proved",
+  "address_proof_required",
   "address_unknown",
   "addresses_by_employee_only",
   "administrator_needed",
@@ -19,6 +20,7 @@ export const AUTH_SERVER_ERROR_CODES = [
   "browser_is_not_an_app",
   "busy",
   "chain_differs",
+  "challenge_required",
   "command_conflict",
   "confirmation_needed",
   "conflict",
@@ -93,6 +95,7 @@ export const AUTH_SERVER_ERROR_CODES = [
   "invalid_config",
   "invalid_cookie",
   "invalid_credentials",
+  "invalid_dpop_proof",
   "invalid_email_otp",
   "invalid_header",
   "invalid_key",
@@ -398,9 +401,17 @@ export function parseAttemptsLeft(body: Readonly<Record<string, unknown>>): numb
         return parsed;
       }
     }
-    const trailing = /(\d+)\s*$/.exec(message.trim());
-    if (trailing !== null && trailing[1] !== undefined) {
-      const parsed = Number.parseInt(trailing[1], 10);
+    const text = message.trimEnd();
+    let start = text.length;
+    while (start > 0) {
+      const digit = text.charCodeAt(start - 1);
+      if (digit < 48 || digit > 57) {
+        break;
+      }
+      start--;
+    }
+    if (start < text.length) {
+      const parsed = Number.parseInt(text.slice(start), 10);
       if (Number.isInteger(parsed) && parsed >= 0) {
         return parsed;
       }

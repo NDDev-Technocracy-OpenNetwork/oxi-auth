@@ -133,7 +133,7 @@ async fn addresses_are_hidden_and_closed_without_a_recent_sign_in() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(
         (&seen[0]["value"], &seen[0]["in_full"]),
-        (&json!("a***@***.ai"), &json!(false))
+        (&json!("a***@***.test"), &json!(false))
     );
     let add = json!({ "email": SECOND });
     for (method, path, body) in [("POST", ADD, add), ("DELETE", path.as_str(), Value::Null)] {

@@ -1,6 +1,6 @@
 # Connect the module to your project
 
-This guide connects Oxi Auth to a project that has its own database and its own Axum application. Every piece of code comes from [`examples/host`](../examples/host), a small bicycle rental called Pedal. CI builds it, runs it on PostgreSQL, and compares the quotes below with the code.
+This guide connects Oxi Auth to a project that has its own database and its own Axum application. The Rust, SQL and Cargo dependency excerpts come from [`examples/host`](../examples/host), a small bicycle rental called Pedal. CI builds it, runs it on PostgreSQL, and compares the quotes below with the code.
 
 Pedal has two kinds of people. **Riders** sign up themselves. **Staff** work at branches. An address can belong to a rider and to an employee at once, and the two never mix.
 
@@ -16,6 +16,25 @@ You need PostgreSQL 19. Valkey is optional: it takes the counts of attempts off 
 
 ## 2. Add the crates
 
+Use Rust 1.100.1 (edition 2024). To try Pedal in a clean project, run `cargo new --bin --edition 2024 pedal`. Copy [src](../examples/host/pedal/src) and [migrations](../examples/host/pedal/migrations) into the package, replacing the generated `src/main.rs`. Run the commands below inside `pedal`. The example imports its own library as `pedal`.
+
+Add these entries under `[dependencies]` in `Cargo.toml`. Pedal uses **sqlx 0.9.1** with PostgreSQL, Tokio and rustls. Use the same version as the module so both see the same transaction type.
+
+[`Cargo.toml`](../examples/host/Cargo.toml):
+
+```toml
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+chrono = "0.4.44"
+# ...
+serde = { version = "1.0", features = ["derive"] }
+# ...
+sqlx = { version = "0.9.1", default-features = false, features = ["chrono", "macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "uuid"] }
+thiserror = "2.0"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+# ...
+uuid = { version = "1.21", features = ["serde", "v7"] }
+```
+
 The [host workspace](../examples/host/Cargo.toml) uses local paths to the auth crates.
 In a separate project, use the same Git source for all auth crates. Commit the
 resolved `Cargo.lock`. The verifier has its own repository and release tag.
@@ -25,6 +44,11 @@ cargo add oxi-auth-core --git https://github.com/NDDev-Technocracy-OpenNetwork/o
 cargo add oxi-auth-pg --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth
 cargo add oxi-auth-providers --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth
 cargo add oxi-auth-axum --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth
+```
+
+Only add these dependencies if you use the corresponding sections.
+
+```sh
 # For a host that lends its own tenant transactions (section 12)
 cargo add oxi-auth-rls --git https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth
 # For the separate verification service (section 10)
@@ -42,7 +66,7 @@ cargo add oxi-auth-verify --git https://github.com/NDDev-Technocracy-OpenNetwork
 | `oxi-auth-axum` | routes and extractors |
 | `oxi-auth-verify` | only for a service that asks who is calling |
 
-**Take the same version of `sqlx` as the module.** Your transaction is handed over to it, and two versions of `sqlx` have two different types of a transaction.
+Run `cargo build` in the new package. Below, `pedal` means `./target/debug/pedal`. To run the checked-in example instead, use `cargo build --locked --manifest-path examples/host/Cargo.toml -p pedal` from the repository root and `./examples/host/target/debug/pedal`.
 
 ## 3. Prepare the database
 
@@ -67,7 +91,7 @@ pub fn staff() -> AuthResult<(SchemaName, IsolationRule)> {
 }
 ```
 
-**Roles.** The module prints the SQL, and somebody who may create roles runs it once. The logins exist before that.
+**Roles.** Create an empty database with a dedicated owner and two separate runtime logins, `pedal_app` and `pedal_staff_identity`. All three need `NOSUPERUSER NOBYPASSRLS`. Keep the runtime logins free of ownership and role creation rights. Run `pedal roles` and have the database administrator execute the SQL it prints once before migrating.
 
 [`pedal/src/database.rs`](../examples/host/pedal/src/database.rs):
 
@@ -87,7 +111,7 @@ pub fn role_statements() -> AuthResult<String> {
 
 The first name is the login for work inside one organization, the second one the login that finds people by their address. Two logins are safer: SQL injected into an ordinary request then cannot reach contacts and passwords. One login for both is needed only where you create a person and your own row in one transaction, as Pedal does for riders.
 
-**Migrations.** The module has its own journal in its own schema. Run it with the login that owns the database, before every release. Put it before your own migrations if your tables refer to its people.
+**Migrations.** Supply the owner's connection URL as `PEDAL_OWNER_DATABASE_URL` only to `pedal migrate`. Run it before every release. The module has its own journal in its own schema. Put it before your own migrations if your tables refer to its people.
 
 [`pedal/src/database.rs`](../examples/host/pedal/src/database.rs):
 
@@ -125,7 +149,7 @@ CREATE TABLE rider_profile (
 );
 ```
 
-**Connect.** The application refuses to start when a migration is missing or a right in the database is wrong, and the error names it.
+**Connect.** For `pedal found` and `pedal serve`, set `PEDAL_DATABASE_URL` for `pedal_app` and `PEDAL_STAFF_IDENTITY_DATABASE_URL` for `pedal_staff_identity` on the same database. Inject connection URLs privately and use `sslmode=verify-full` with a trusted CA over TCP. The application refuses to start when a migration is missing or a right in the database is wrong, and the error names it.
 
 [`pedal/src/database.rs`](../examples/host/pedal/src/database.rs):
 
@@ -157,13 +181,40 @@ pub async fn connect(app: PgPool, staff_identity: &PgConnectOptions) -> AuthResu
 }
 ```
 
-**The module opens pools of its own.** It takes only the login from yours. Some of its work runs in a transaction of its own. If both shared one pool, a request that already holds a connection would wait for a second one, and a few such requests would stop everything. How many connections the database has to allow is in the [README](../README.md#database).
+**The module opens pools of its own.** It takes only the login from yours. Some of its work runs in a transaction of its own. If both shared one pool, a request that already holds a connection would wait for a second one, and a few such requests would stop everything. Budget 12 connections for riders and 22 for staff (each schema adds two dedicated connections), plus your own pool and room for a second instance during upgrades.
 
 ## 4. Create the organization and its places
 
 An organization is the root of a tree of places. You choose the ids, so a branch and its place can share one. Pedal is one company, and its branches are places.
 
-Before running [`pedal found`](../examples/host/pedal/src/found.rs), generate a UUID once and save it as `PEDAL_COMPANY_ID`. Keep that same value for retries and `pedal serve`. Set `PEDAL_FIRST_OWNER_EMAIL`, `PEDAL_FIRST_OWNER_NAME`, `PEDAL_FIRST_OWNER_PASSWORD_FILE` and `PEDAL_BREACH_FILE`. The command checks the inputs and password before it writes to either schema.
+**Temporary local test with synthetic data only.** Skip collection. Use `crates/oxi-auth-providers/testdata/breached-test.bin` from the same Git revision as your dependencies. From the package in section 2, Cargo can locate that exact checkout using `Cargo.lock`. Run this with Python 3 in the test shell.
+
+```sh
+PEDAL_BREACH_FILE=$(cargo metadata --locked --format-version 1 | python3 -c '
+import json, pathlib, sys
+provider, = (p for p in json.load(sys.stdin)["packages"] if p["name"] == "oxi-auth-providers")
+print(pathlib.Path(provider["manifest_path"]).parent / "testdata" / "breached-test.bin")
+') && test -r "$PEDAL_BREACH_FILE" && export PEDAL_BREACH_FILE
+```
+
+If the command fails, stop. Keep this path for both `pedal found` and `pedal serve` in that shell. The tiny list exercises the real `PasswordGate` but offers no protection for real users. Discard the test environment afterwards.
+
+**Production.** Never deploy the test list. Build `oxi-auth-server` with `cargo build --locked -p oxi-auth-server` in the same auth checkout. On a collection host with a private writable data directory, run the following commands from the repository root. Collection can take hours.
+
+```sh
+./target/debug/oxi-auth-server breach-file collect --work-dir /data/parts --out /data/breached.bin
+./target/debug/oxi-auth-server breach-file check --file /data/breached.bin
+```
+
+Deploy the checked production file read-only. Set `PEDAL_BREACH_FILE` to its local path for both `found` and `serve`. A lookup error must stop password enrollment.
+
+**Create the first owner.** Generate a UUID once and save it as `PEDAL_COMPANY_ID`. Keep the same value for retries and `pedal serve`. Set these three inputs only for [`pedal found`](../examples/host/pedal/src/found.rs).
+
+- `PEDAL_FIRST_OWNER_EMAIL` must be an address you have already verified. Pedal trusts it as proved.
+- `PEDAL_FIRST_OWNER_NAME` is the display name.
+- `PEDAL_FIRST_OWNER_PASSWORD_FILE` points to a private file containing a fresh password.
+
+Run `pedal found` once and remove the password file after use. The command checks the inputs and password before writing to either schema.
 
 The two schemas use separate logins. The command commits the staff organization and its first owner together, then enables rider registration in the other schema. If the process stops between commits, check both schemas for the saved UUID before proceeding. The command refuses to take over an existing company.
 
@@ -228,11 +279,13 @@ pub async fn open_branch(db: &Database, company: Uuid, name: &str) -> Result<Uui
 
 The name, the contacts, and the password belong to the module. Everything else about a rider is yours.
 
-**The address is proved first.** Otherwise anybody could take the address of somebody else. The page of your sign-up form asks the sign-in routes (section 6):
+**Prove the address first.** Once the routes in section 6 are running, send JSON from the same HTTPS origin. In Pedal, `...` stands for `/auth/riders`.
+
+Browsers supply the origin and host. For an in-process Tower test that sends `Origin: https://pedal.example`, also set `Host: pedal.example` and `Content-Type: application/json`. Include the same port in both headers if it differs from the HTTPS default. A missing or mismatched host can cause `403 cross_site_request`. Preserve the original host through the proxy.
 
 1. `POST .../v1/auth/email-otp/start` with `tenant_id`, `email`, and the purpose `address_validation`. A code goes to the address, and the answer returns `challenge_id`.
 2. `POST .../v1/auth/email-otp/verify` with `challenge_id`, `purpose` (`address_validation`), and `code`. The answer has `address_proof`, or `existing_account: true` when the address already has an owner. Then offer to sign in. When an imported account from an older system waits under an unproved address, the answer carries `older_account: true` alongside `address_proof`: offer either signing in with the older password or creating a new account.
-3. The page sends the proof to your route together with the rest of the form.
+3. Send `POST /riders` with JSON fields `address_proof`, `name`, `password` and `height_cm` (80 to 230). A 201 returns `person_id` and `height_cm`. Sign in separately in section 7.
 
 **Unproved addresses moved from an older system.** If a person signs in with `POST .../v1/auth/login` using an imported address that was never proved (`awaits_proof`) and gives the right password, the server opens no session yet: it sends a one-time code to that address and answers `403` with `error: "address_proof_required"` and `challenge_id`. A wrong password still answers `401 invalid_credentials` without sending mail. Show a code input screen, verify the code with `POST .../v1/auth/email-otp/verify` (`purpose: "address_validation"`), and then repeat `POST .../v1/auth/login` with the same password to open the session.
 
@@ -313,11 +366,169 @@ pub async fn sign_up(&self, new: NewRider) -> Result<Rider, RentalError> {
 
 ## 6. Mount the sign-in routes
 
-What differs between the two kinds of people:
+### Prepare the router inputs
+
+Set `PEDAL_SECRETS_DIR` to a private memory-backed directory outside the repository and image. Render four files from your secret store, readable only by the service. Keep the same values across restarts and replicas of each router.
+
+| Router | KeyFile JSON | Plain text pseudonym salt |
+|---|---|---|
+| Riders | `riders-keys.json` | `riders-salt` |
+| Staff | `staff-keys.json` | `staff-salt` |
+
+In each new key file, replace every placeholder with a separate 32-byte value from a cryptographically secure random generator, encoded as 64 hex digits. Use distinct key IDs for each purpose and router. This first-start template uses the default EdDSA signing algorithm.
+
+```json
+{
+  "access_jwt":   { "active_kid": "riders-access-1", "active_seed_hex": "<access_jwt>" },
+  "id_jwt":       { "active_kid": "riders-id-1",     "active_seed_hex": "<id_jwt>" },
+  "sealing_keys": { "active_key_id": "riders-seal-1",    "active_key_hex": "<sealing_keys>" },
+  "refresh_keys": { "active_key_id": "riders-refresh-1", "active_key_hex": "<refresh_keys>" }
+}
+```
+
+For staff, change the `riders-` IDs to `staff-` and generate all four values independently. Generate each salt the same way, independently of the keys. Store just the hex text (minimum 16 characters after trimming). Never rotate a pseudonym salt. Keep secrets out of logs and command lines.
+
+Both `found` and `serve` build the same password gate from the local filter in section 4. Here `env` reads a required variable and fails if it is absent.
+
+[`pedal/src/main.rs`](../examples/host/pedal/src/main.rs):
+
+```rust
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::get;
+use oxi_auth_core::password::PasswordGate;
+use oxi_auth_core::ports::{DynBreachChecker, EventsNotNeeded};
+use oxi_auth_core::secret::SecretString;
+use oxi_auth_core::weak_password::WeakPasswordList;
+use oxi_auth_pg::PgAuthStore;
+use oxi_auth_providers::BreachedPasswordFile;
+use oxi_auth_providers::mail::{
+    LetterCourier, MailServer, SenderAddress, SmtpEncryption, SmtpServer,
+};
+use pedal::auth::{self, Address, Kind, RIDERS, STAFF, Secrets};
+use pedal::bikes::{self, Staff};
+use pedal::database::{self, Database};
+use pedal::mail;
+use pedal::riders::{self, Riders};
+use sqlx::PgPool;
+
+// ...
+async fn connect() -> Result<Database, Box<dyn Error>> {
+    let app = PgPool::connect(&env("PEDAL_DATABASE_URL")?).await?;
+    let staff_identity = env("PEDAL_STAFF_IDENTITY_DATABASE_URL")?.parse()?;
+    Ok(Database::connect(app, &staff_identity).await?)
+}
+
+fn passwords() -> Result<PasswordGate, Box<dyn Error>> {
+    let breached = BreachedPasswordFile::open(Path::new(&env("PEDAL_BREACH_FILE")?))?;
+    Ok(PasswordGate::new(
+        Arc::from(DynBreachChecker::new_box(breached)),
+        WeakPasswordList::builtin(),
+    ))
+}
+// ...
+fn env(name: &str) -> Result<String, String> {
+    std::env::var(name).map_err(|_| format!("{name} is not set"))
+}
+```
+
+Set the remaining inputs for `pedal serve` before building the two routers.
+
+- Set `PEDAL_ORIGIN` to your public HTTPS origin without a path or trailing slash and `PEDAL_HOST` to its bare domain, for example `https://pedal.example` and `pedal.example`. Keep the domain stable for passkeys.
+- Bind `PEDAL_BIND` to a private listener such as `127.0.0.1:3000`. Pedal trusts a TLS proxy on `127.0.0.1`. Restrict access to that proxy, preserve `Host` and the route prefixes, and overwrite incoming `X-Forwarded-For` with the client address.
+- Set `PEDAL_MAIL_HOST`, `PEDAL_MAIL_USER` and `PEDAL_MAIL_PASSWORD` privately for SMTP over TLS 1.3 on port 465. Authorize `hello@` followed by your host as the sender. Section 9 defines the mail templates.
+
+[`pedal/src/main.rs`](../examples/host/pedal/src/main.rs):
+
+```rust
+let db = connect().await?;
+let address = Address {
+    origin: env("PEDAL_ORIGIN")?,
+    host: env("PEDAL_HOST")?,
+    trusted_proxies: vec!["127.0.0.1".parse()?],
+    country: "KZ".parse()?,
+};
+let passwords = passwords()?;
+let letters = mail::sender(
+    MailServer::Smtp(SmtpServer {
+        host: env("PEDAL_MAIL_HOST")?,
+        port: 465,
+        encryption: SmtpEncryption::Tls,
+        hello_name: address.host.clone(),
+        username: env("PEDAL_MAIL_USER")?,
+        password: SecretString::new(env("PEDAL_MAIL_PASSWORD")?),
+        trusted_ca_pem: None,
+        timeout: Duration::from_secs(15),
+        max_concurrent: 4,
+        allow_legacy_tls12: false,
+    }),
+    SenderAddress {
+        name: "Pedal".to_owned(),
+        address: format!("hello@{}", address.host),
+    },
+    BTreeMap::new(),
+)?;
+
+// One file of keys and one salt for each kind of people, rendered from the secret store into
+// memory and never into the image or the repository.
+let secrets = PathBuf::from(env("PEDAL_SECRETS_DIR")?);
+let sign_in = async |kind: &Kind, name: &str, store: &PgAuthStore| {
+    let secrets = Secrets {
+        key_file: &secrets.join(format!("{name}-keys.json")),
+        pseudonym_salt: SecretString::new(
+            std::fs::read_to_string(secrets.join(format!("{name}-salt")))?.trim(),
+        ),
+    };
+    let (passwords, letters) = (passwords.clone(), letters.clone());
+    auth::sign_in(kind, &address, secrets, store, passwords, letters).await
+};
+let rider_auth = sign_in(&RIDERS, "riders", &db.riders).await?;
+let staff_auth = sign_in(&STAFF, "staff", &db.staff).await?;
+```
+
+### Build and nest the routers
+
+The two routers share an address. Each has its own path, cookie and secrets.
 
 [`pedal/src/auth.rs`](../examples/host/pedal/src/auth.rs):
 
 ```rust
+use std::error::Error;
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::Router;
+use oxi_auth_axum::{
+    AuthBuilder, AuthRouterState, AuthSetup, Sites, TrustedProxyNet, build_auth_routes,
+};
+use oxi_auth_core::contact::DefaultCountry;
+use oxi_auth_core::mail::MailSender;
+use oxi_auth_core::password::PasswordGate;
+use oxi_auth_core::people::PeopleRules;
+use oxi_auth_core::secret::SecretString;
+use oxi_auth_pg::PgAuthStore;
+use oxi_auth_providers::{KeyFile, PasskeyConfig, StandardProviders};
+
+/// Where the application is reached from outside. Pages and routes share this address.
+#[derive(Debug, Clone)]
+pub struct Address {
+    /// `https://pedal.example`, without a path.
+    pub origin: String,
+    /// `pedal.example`: passkeys belong to it for good.
+    pub host: String,
+    pub trusted_proxies: Vec<TrustedProxyNet>,
+    /// Where a phone number without `+` is from.
+    pub country: DefaultCountry,
+}
+
 /// What differs between the two kinds.
 pub struct Kind {
     /// Path the routes are nested under. With the origin it is also who the tokens are from and for,
@@ -329,61 +540,84 @@ pub struct Kind {
     /// Employees get a letter when somebody signs in as them from a new device.
     pub new_device_letters: bool,
 }
-// ...
+
 pub const RIDERS: Kind = Kind {
     path: "/auth/riders",
     cookie: "__Host-pedal_rider",
     title: "Pedal",
     new_device_letters: false,
 };
+
+pub const STAFF: Kind = Kind {
+    path: "/auth/staff",
+    cookie: "__Host-pedal_staff",
+    title: "Pedal staff",
+    new_device_letters: true,
+};
+
+/// Secrets of one kind of people. Riders and staff never share them.
+pub struct Secrets<'a> {
+    pub key_file: &'a Path,
+    /// At least 16 characters, never changed.
+    pub pseudonym_salt: SecretString,
+}
 ```
 
 Embed the router with the `AuthSetup` + `AuthBuilder` + `build_auth_routes` contract. `AuthRouterState::builder` takes an `AuthSetup` containing only what your project knows; leaving a field out does not compile. Everything else on `AuthBuilder` has a safe default and a method to change it (`trusted_proxies`, `people_rules`, `mail_sender`, `sign_in_rules`, `attempts`, `consent_policy`, `merge_policy`).
 
 Two named `SignInRules` presets cover common deployments:
 - `SignInRules::general` (the default): email code and password as primary sign-in methods, with optional Passkey (`passkey_is_required_once_added = false`) and external providers.
-- `SignInRules::staff_admin`: mandatory two-step sign-in with password plus email code on every sign-in (`remember_days = None`), blocking bare password-only and bare email-code-only logins while keeping Passkey and TOTP available as optional stronger upgrades.
+- `SignInRules::staff_admin` disables remembered-device sign-in. Staff with a password and verified email but no stronger factor must use both on every sign-in. After TOTP enrollment, a password requires TOTP or a recovery code. An enabled passkey can complete sign-in on its own. An email code cannot replace an enrolled strong factor.
 
 [`pedal/src/auth.rs`](../examples/host/pedal/src/auth.rs):
 
 ```rust
-let keys = KeyFile::open(secrets.key_file)?;
-let passkeys = PasskeyConfig::new(&address.host, &address.origin, kind.title)?;
-let builder: AuthBuilder<_, _> = AuthRouterState::builder(AuthSetup {
-    store: store.clone(),
-    providers: StandardProviders::new(&passkeys)?,
-    keys: keys.rings(),
-    pseudonym_salt: secrets.pseudonym_salt,
-    password_gate,
-    public_base_url: format!("{}{}", address.origin, kind.path),
-    sites: Sites::single(&address.origin)?,
-    title: kind.title.to_owned(),
-    session_cookie: kind.cookie.to_owned(),
-    phone_country: address.country,
-})
-.issuer(format!("{}{}", address.origin, kind.path))
-.audience(format!("{}{}", address.origin, kind.path))
-.deployment_realm(format!("{}{}", address.origin, kind.path))
-.trusted_proxies(address.trusted_proxies.clone())
-.people_rules(PeopleRules {
-    new_device_letters: kind.new_device_letters,
-    ..PeopleRules::default()
-})
-.mail_sender(mail_sender);
-let auth = builder.build()?;
-// Before this no key signs. From now on the keys follow the database and the file.
-keys.follow(
-    store.clone(),
-    auth.deployment_realm(),
-    AuthRouterState::system_clock(),
-)
-.await?;
-Ok(auth)
+pub async fn sign_in(
+    kind: &Kind,
+    address: &Address,
+    secrets: Secrets<'_>,
+    store: &PgAuthStore,
+    password_gate: PasswordGate,
+    mail_sender: impl MailSender + 'static,
+) -> Result<Arc<AuthRouterState>, Box<dyn Error>> {
+    let keys = KeyFile::open(secrets.key_file)?;
+    let passkeys = PasskeyConfig::new(&address.host, &address.origin, kind.title)?;
+    let builder: AuthBuilder<_, _> = AuthRouterState::builder(AuthSetup {
+        store: store.clone(),
+        providers: StandardProviders::new(&passkeys)?,
+        keys: keys.rings(),
+        pseudonym_salt: secrets.pseudonym_salt,
+        password_gate,
+        public_base_url: format!("{}{}", address.origin, kind.path),
+        sites: Sites::single(&address.origin)?,
+        title: kind.title.to_owned(),
+        session_cookie: kind.cookie.to_owned(),
+        phone_country: address.country,
+    })
+    .issuer(format!("{}{}", address.origin, kind.path))
+    .audience(format!("{}{}", address.origin, kind.path))
+    .deployment_realm(format!("{}{}", address.origin, kind.path))
+    .trusted_proxies(address.trusted_proxies.clone())
+    .people_rules(PeopleRules {
+        new_device_letters: kind.new_device_letters,
+        ..PeopleRules::default()
+    })
+    .mail_sender(mail_sender);
+    let auth = builder.build()?;
+    // Before this no key signs. From now on the keys follow the database and the file.
+    keys.follow(
+        store.clone(),
+        auth.deployment_realm(),
+        AuthRouterState::system_clock(),
+    )
+    .await?;
+    Ok(auth)
+}
 ```
 
 - **The public address includes the prefix**, `https://pedal.example/auth/riders`. The tokens name it as their issuer and audience.
 - **Two routers on one address need two cookie names.** With one name, signing in as a rider signs the employee out.
-- **`follow` comes last.** Before it no key signs anything: the database decides which one may. Afterwards the keys keep up with other copies of your application, and `SIGHUP` reads the file again. What the file looks like is in [Signing keys](../README.md#signing-keys).
+- **`follow` comes last.** Before it no key signs anything: the database decides which one may. Afterwards the keys keep up with other copies of your application, and `SIGHUP` reads the file again.
 - **Behind a proxy** name it in `trusted_proxies`, or all people share its address.
 - **Read `AuthRouterState` through its methods**, not its fields: `cross_site()`, `password_gate()`, `password_hasher()`, `letter_delivery()`, and `clock()`. That keeps your project building across releases when optional state fields are added.
 - **Run preflight diagnostics before serving** with `AuthBuilder::preflight` (non-consuming, before `build`) or `AuthRouterState::preflight`. The returned `PreflightReport` checks `deployment_realm`, key rings, worst-case browser cookie budget (`<= 4096 B`), `SignInRules` and connected ports, database readiness/migrations, erasure readiness, and stored TOTP sealing samples without printing secrets or PII.
@@ -401,11 +635,23 @@ pub fn routes(riders: &Arc<AuthRouterState>, staff: &Arc<AuthRouterState>) -> Ro
 }
 ```
 
-Serve with the address of the client. Without it everybody shares one count of attempts, and the journal says `client_address_missing`:
+Before binding, start the background tasks below and the couriers in section 9 (keep `running` alive). Serve with the client address so each client has its own attempt count.
 
 [`pedal/src/main.rs`](../examples/host/pedal/src/main.rs):
 
 ```rust
+let app = auth::routes(&rider_auth, &staff_auth)
+    .merge(riders::routes(Riders {
+        db: db.clone(),
+        company: env("PEDAL_COMPANY_ID")?.parse()?,
+        auth: rider_auth,
+    }))
+    .merge(bikes::routes(Staff {
+        db: db.clone(),
+        auth: staff_auth,
+    }))
+    .merge(Router::new().route("/readyz", get(ready)).with_state(db));
+let listener = tokio::net::TcpListener::bind(env("PEDAL_BIND")?).await?;
 // Without the address of the client everybody shares one count of attempts.
 let app = app.into_make_service_with_connect_info::<SocketAddr>();
 axum::serve(listener, app).await?;
@@ -440,7 +686,34 @@ for store in [db.riders.clone(), db.staff.clone()] {
 }
 ```
 
+### Sign in as the first owner
+
+Run `pedal serve` with the same company UUID, runtime logins and breach file as `found`. Check that `GET /readyz` returns 200. From the same HTTPS origin, send JSON with `Content-Type: application/json` and keep the browser cookies.
+
+1. `POST /auth/staff/v1/auth/login` with `tenant_id` (the saved company UUID), `identifier` (the owner's email) and `password`. Expect 202 with `mfa_required: true`, `mfa_challenge_id` and `email_code` among the methods. The owner requires a second factor.
+2. `POST /auth/staff/v1/auth/mfa/email/start` with that `mfa_challenge_id`. Keep the returned `email_challenge_id`.
+3. `POST /auth/staff/v1/auth/mfa/complete` with both IDs as `mfa_challenge_id` and `email_challenge_id`, plus the emailed code as `email_code`. Expect 200 with `access_token` and `person_id` (full session fields in section 7).
+4. Send `GET /auth/staff/v1/auth/me` with `Authorization: Bearer <access_token>`. Expect 200 with `person.person_id` matching `person_id` from the previous response. Keep codes and tokens out of logs.
+
 ## 7. Protect your own routes
+
+### Sign in and read a rider profile
+
+After section 5, send `POST /auth/riders/v1/auth/login` from the same HTTPS origin with `Content-Type: application/json`. Use `PEDAL_COMPANY_ID` for the tenant and the email proved at sign-up as the identifier.
+
+```json
+{
+  "tenant_id": "<company UUID>",
+  "identifier": "<rider email>",
+  "password": "<password>"
+}
+```
+
+For a new rider, expect 200 with `access_token`, `token_type` (`Bearer`), `expires_in_secs`, `session_id`, `tenant_id`, `place_id`, `membership_id` and `person_id`. A browser keeps the refresh token in an HttpOnly cookie. A 202 means another step is required before you have a session.
+
+Send `GET /riders/me` with `Authorization: Bearer <access_token>` using the returned access token. Expect 200 with the same `person_id` and `height_cm` as at sign-up. An invalid token gets 401. Keep the token in memory and out of URLs and logs.
+
+### Check the session in your handler
 
 Give your router a state that contains the `AuthRouterState` of its kind of people. Then an extractor in the arguments of a handler is the whole check.
 

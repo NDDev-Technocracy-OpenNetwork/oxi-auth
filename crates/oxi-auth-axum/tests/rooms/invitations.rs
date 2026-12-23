@@ -416,17 +416,24 @@ async fn accepting_invitation_checks_password_gate_with_three_distinct_responses
         );
     }
 
-    // Technical journal logged only the 503 outage, with zero PII.
+    // One completion per response and exactly one outage. Check every record for private data.
     let events = journal.take();
-    assert_eq!(events.len(), 1, "only service outage in technical journal");
-    assert_eq!(events[0].0, "password_check_unavailable");
-    let dumped = format!("{:?}", events[0].1.0);
-    assert!(
-        !dumped.contains(invitee)
-            && !dumped.contains(&tenant.to_string())
-            && !dumped.contains(&token),
-        "{dumped}"
-    );
+    let mut completions = 0;
+    let mut outages = 0;
+    for (name, fields) in events {
+        match name.as_str() {
+            "http_request_completed" => completions += 1,
+            "password_check_unavailable" => outages += 1,
+            _ => panic!("unexpected event {name}"),
+        }
+        let dumped = format!("{:?}", fields.0);
+        assert!(
+            !dumped.contains(invitee)
+                && !dumped.contains(&tenant.to_string())
+                && !dumped.contains(&token)
+        );
+    }
+    assert_eq!((completions, outages), (4, 1));
 
     // Invitation stayed open through all rejected passwords and succeeds with a strong one.
     let (st, _, accepted) = send_json(
