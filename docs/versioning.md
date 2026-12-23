@@ -4,6 +4,10 @@ The workspace manifest identifies this source snapshot as `v0.2.1`. The first pu
 release establishes the compatibility baseline. Before then, `just compat` compares
 this source with a copy that includes a probe migration.
 
+## Before 1.0
+
+The [six-place example](connect.md#one-sign-in-for-six-places) and its [integration tests](../crates/oxi-auth-axum/tests/rooms/site_switch.rs) must pass before 1.0. Verify one staff sign-in, one session, separate permissions per place and no transferred step-up. Reject a replay, concurrent second redemption, wrong destination, wrong browser, expired code, missing permission and a pending visit after logout or revocation. Verify that all previously opened places close with the session. Repeat the flow in a browser against the integrated host application.
+
 ## 1. Release units and baseline
 
 The seven library crates share a single [Git source](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth) and workspace version.
