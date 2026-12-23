@@ -603,7 +603,7 @@ mod tests {
 
     #[test]
     fn journal_config_parses_and_never_leaks_secrets() {
-        const SECRET: &str = "§Ж☂Ωß€";
+        const SECRET: &str = include_str!("../../../tests/i18n/sentinel.txt");
         let path =
             std::env::temp_dir().join(format!("oxi-auth-journal-{}.json", std::process::id()));
         let complete = complete_journal();

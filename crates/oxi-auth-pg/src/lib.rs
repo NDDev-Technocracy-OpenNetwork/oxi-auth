@@ -9,6 +9,10 @@
 //! A login of the application sees nothing by itself. Each transaction switches to one of two
 //! roles that cannot log in, and only until its end.
 
+#[cfg(test)]
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 mod catalog;
 mod courier;
 mod db;

@@ -122,7 +122,7 @@ fn only_numbers_and_short_names_get_into_a_line() {
         "",
         "+12025550100",
         "unit@journal.test",
-        "Тест на отказ",
+        crate::test_text::get("foreign_label"),
         "Unpaid",
         "7days",
         "two words",

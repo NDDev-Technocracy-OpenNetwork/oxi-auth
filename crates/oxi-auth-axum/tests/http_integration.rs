@@ -2,6 +2,9 @@
 //!
 //! Run a single room with `cargo test -p oxi-auth-axum --test http_integration rooms::services`.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 mod fakes;
 mod rooms;
 mod support;

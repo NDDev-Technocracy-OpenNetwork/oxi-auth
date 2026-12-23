@@ -36,7 +36,7 @@ pub trait PersonFinder: Send + Sync {
 }
 
 /// What somebody typed, without spaces around it. How a name is written is up to the project:
-/// `АБ-12345` and `аб 12345` may be the same card.
+/// An uppercase card prefix with a hyphen and its lowercase form with a space may identify the same card.
 ///
 /// It may lead to a person, so `Debug` hides it. Do not write it to a journal.
 #[derive(Clone, PartialEq, Eq)]
@@ -72,14 +72,16 @@ mod tests {
 
     #[test]
     fn a_name_is_trimmed_and_otherwise_left_alone() {
-        let name = TypedName::parse("  АБ-12345  ").unwrap();
-        assert_eq!(name.as_str(), "АБ-12345");
+        let name = TypedName::parse(crate::test_text::get("padded_card")).unwrap();
+        assert_eq!(name.as_str(), crate::test_text::get("card_upper"));
         assert_eq!(format!("{name:?}"), "TypedName([REDACTED])");
-        assert!(TypedName::parse(&"ж".repeat(MAX_NAME_CHARS)).is_ok());
+        assert!(
+            TypedName::parse(&crate::test_text::get("card_letter").repeat(MAX_NAME_CHARS)).is_ok()
+        );
         let padded_at_cap = format!("{}A", " ".repeat(MAX_RAW_NAME_BYTES - 1));
         assert_eq!(TypedName::parse(&padded_at_cap).unwrap().as_str(), "A");
         // Zero-width joiners remain allowed (consistent with `crate::text`).
-        assert!(TypedName::parse("АБ\u{200C}12").is_ok());
+        assert!(TypedName::parse(crate::test_text::get("name_with_joiner")).is_ok());
     }
 
     #[test]
@@ -90,8 +92,8 @@ mod tests {
             "",
             "   ",
             " \t ",
-            "  АБ-12345 \n",
-            "\rАБ-12345",
+            crate::test_text::get("name_with_newline"),
+            crate::test_text::get("name_with_return"),
             "12\n34",
             "12\t34",
             "12\u{0}34",

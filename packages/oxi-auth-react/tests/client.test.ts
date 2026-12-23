@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import { AuthApiError, AuthClient, parseAttemptsLeft, parseRetryAfter } from "../src/index.ts";
+import { LOCALE_EXAMPLES } from "./locales.ts";
 import { type MockAuthServer, startMockAuthServer } from "./mockServer.ts";
 
 let server: MockAuthServer | null = null;
@@ -631,14 +632,21 @@ describe("AuthClient", () => {
     const isInvalidConfig = (err: unknown): boolean =>
       err instanceof AuthApiError && err.code === "invalid_config" && err.status === 0;
 
-    for (const bad of ["", "en-", "en-US,en;q=0.9", "қазақ", "ru-КЗ", "en\r\nX-Injected: 1"]) {
+    for (const bad of [
+      "",
+      "en-",
+      "en-US,en;q=0.9",
+      LOCALE_EXAMPLES.invalidLocale,
+      LOCALE_EXAMPLES.invalidLocaleVariant,
+      "en\r\nX-Injected: 1",
+    ]) {
       assert.throws(
         () => new AuthClient({ baseUrl: server?.baseUrl ?? "", locale: bad }),
         isInvalidConfig,
       );
     }
 
-    let dynamicLocale: string | null | undefined = "қазақ";
+    let dynamicLocale: string | null | undefined = LOCALE_EXAMPLES.invalidLocale;
     const dynamicClient = new AuthClient({
       baseUrl: server.baseUrl,
       getLocale: () => dynamicLocale,
@@ -661,7 +669,7 @@ describe("AuthClient", () => {
     dynamicLocale = null;
     assert.equal(dynamicClient.getActiveLocale(), undefined);
     await assert.rejects(
-      () => dynamicClient.getSignInMethods({ locale: "ru-КЗ" }),
+      () => dynamicClient.getSignInMethods({ locale: LOCALE_EXAMPLES.invalidLocaleVariant }),
       isInvalidConfig,
     );
     await assert.rejects(

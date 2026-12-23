@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use super::store::{at, code};
 
-const POLICY: &str = "Кітапхана ережелері";
-const POLICY_RU: &str = "Правила портала";
+const POLICY: &str = include_str!("../../../../tests/i18n/policy.txt");
+const POLICY_RU: &str = include_str!("../../../../tests/i18n/policy_ru.txt");
 
 fn text(language: &str, content: &str) -> Text {
     Text {

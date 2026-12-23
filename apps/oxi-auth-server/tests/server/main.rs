@@ -1,5 +1,8 @@
 //! Tests of the real server binary on real PostgreSQL 19 and Valkey 9, in one test binary.
 
+#[path = "../../../../tests/i18n/mod.rs"]
+mod test_text;
+
 mod account;
 mod contacts;
 mod erasure;

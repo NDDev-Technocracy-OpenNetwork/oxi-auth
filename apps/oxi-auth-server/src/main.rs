@@ -1,3 +1,7 @@
+#[cfg(test)]
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 mod account;
 mod breach_file;
 mod database;
@@ -1944,7 +1948,7 @@ mod tests {
     }
 
     /// No character of it occurs in a message, so a single one that leaks is noticed.
-    const SECRET: &str = "§Ж☂Ωß€";
+    const SECRET: &str = include_str!("../../../tests/i18n/sentinel.txt");
     const SECRET_NUMBER: i64 = 770_077_007_700;
 
     /// P-256 scalar 0x2222… in the form of Apple's `.p8` files. It belongs to no account.

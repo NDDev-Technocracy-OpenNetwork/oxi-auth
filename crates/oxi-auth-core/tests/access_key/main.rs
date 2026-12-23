@@ -3,6 +3,9 @@
 //! To repeat a failed history:
 //! `KEY_SEED=<number> KEY_HISTORIES=1 cargo test -p oxi-auth-core --test access_key`.
 
+#[path = "../../../../tests/i18n/mod.rs"]
+mod test_text;
+
 mod callers;
 mod changes;
 mod check;

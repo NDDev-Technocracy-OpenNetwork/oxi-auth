@@ -26,7 +26,7 @@ const MIN_REPEATED_BLOCK_CHARS: usize = 8;
 const MIN_WORD_CHARS: usize = 3;
 /// Whole account and service names of this length may not appear in a password at all.
 const MIN_IDENTIFIER_CHARS: usize = 4;
-/// Words of this length are found with another short ending too: `компания`, `компании`.
+/// A word of this length also matches a short inflected ending, such as a Russian noun in the genitive.
 const MIN_INFLECTED_CHARS: usize = 5;
 const MAX_ENDING_CHARS: usize = 2;
 const MIN_RUN_CHARS: usize = 3;
@@ -39,25 +39,11 @@ const MAX_PIECE_CHARS: usize = 64;
 const BUILTIN_WORDS: &str = include_str!("weak_words.txt");
 
 /// Rows, columns, and zigzags of the keyboard in the Latin, Russian, and Kazakh layouts.
-/// In the Kazakh layout `ә і ң ғ ү ұ қ ө һ` are typed with the digit row.
-const KEYBOARD_ROWS: &[&str] = &[
-    "1234567890",
-    "qwertyuiop[]",
-    "asdfghjkl;'",
-    "zxcvbnm",
-    "йцукенгшщзхъ",
-    "фывапролджэ",
-    "ячсмитьбю",
-    "әіңғүұқөһ",
-    "1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik9ol0p",
-    "1йфя2цыч3увс4кам5епи6нрт7гоь8шлб9щдю0зж",
-    "әцычіувсңкамғепи",
-    "1q2w3e4r5t6y7u8i9o0p",
-    "1й2ц3у4к5е6н7г8ш9щ0з",
-];
+/// The nine Kazakh-specific letters occupy the digit row in the Kazakh layout.
+const KEYBOARD_ROWS: &str = include_str!("locales/keyboard-rows.txt");
 
 /// The same physical keys in the Russian or Kazakh layout and in the Latin one.
-const CYRILLIC_KEYS: &str = "йцукенгшщзхъфывапролджэячсмитьбюәіңғүұқөһ";
+const CYRILLIC_KEYS: &str = include_str!("locales/cyrillic-keys.txt");
 const LATIN_KEYS: &str = "qwertyuiop[]asdfghjkl;'zxcvbnm,.2345890-=";
 
 /// What makes a password too simple. Never carries the password or a part of it.
@@ -350,7 +336,7 @@ impl<'p> Piece<'p> {
     }
 }
 
-/// Compare form: compatibility-normalized, lowercase, `ё` as `е`, without spaces and separators.
+/// Compare after compatibility normalization, lowercasing, folding Cyrillic yo to e and removing spaces and separators.
 /// Only this list uses it; the hash and the breached file see the password exactly as typed in NFC.
 fn fold(text: &str) -> Vec<char> {
     comparable(text)
@@ -371,7 +357,7 @@ fn comparable(text: &str) -> impl Iterator<Item = char> {
     text.nfkc()
         .flat_map(char::to_lowercase)
         .nfc()
-        .map(|c| if c == 'ё' { 'е' } else { c })
+        .map(|c| if c == '\u{0451}' { '\u{0435}' } else { c })
 }
 
 fn is_separator(c: char) -> bool {
@@ -396,7 +382,7 @@ fn part_starts(text: &str) -> Vec<bool> {
     starts
 }
 
-/// Type the same keys in another layout: `пароль` becomes `gfhjkm`.
+/// Type the same physical keys in a different layout, for example the Russian word for password on a Latin keyboard.
 fn retype(word: &str, from: &str, to: &str) -> String {
     word.chars()
         .flat_map(char::to_lowercase)
@@ -451,7 +437,7 @@ fn run_len(chars: &[char], same_run: impl Fn(char, char) -> bool) -> usize {
         .count()
 }
 
-/// `abc`, `321`, `вгд`: neighbouring code points in one direction.
+/// Consecutive code points include the runs abc, 321 and their Cyrillic equivalents.
 fn sequence_len(chars: &[char]) -> usize {
     let step = |from: char, to: char| {
         from.is_alphanumeric() && to.is_alphanumeric() && u32::from(from) + 1 == u32::from(to)
@@ -466,7 +452,7 @@ fn keyboard_run_len(chars: &[char]) -> usize {
             .any(|(a, b)| a == from && b == to)
     };
     KEYBOARD_ROWS
-        .iter()
+        .lines()
         .map(|row| {
             run_len(chars, |a, b| neighbours(row, a, b))
                 .max(run_len(chars, |a, b| neighbours(row, b, a)))

@@ -303,7 +303,11 @@ async fn wrong_requests_are_refused_with_a_reason() {
             "consent_no_such_text",
         ),
         (
-            with(yes("privacy_policy"), "method", "Иванов Иван"),
+            with(
+                yes("privacy_policy"),
+                "method",
+                crate::test_text::get("consent_name"),
+            ),
             400,
             "invalid_request",
         ),

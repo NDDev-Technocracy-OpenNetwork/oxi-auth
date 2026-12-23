@@ -1,5 +1,8 @@
 //! Marks of known devices: who is recognised, at what level, for how long, and what a forger can do.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Duration, TimeZone, Utc};
@@ -205,7 +208,13 @@ fn a_changed_mark_is_an_unknown_device() {
         let short = DeviceMark::parse(&URL_SAFE_NO_PAD.encode(&raw[..cut]));
         assert!(!knows(&short, reader, noon()), "{cut} bytes");
     }
-    for junk in ["", "=", "AQ", "не base64", &"A".repeat(10_000)] {
+    for junk in [
+        "",
+        "=",
+        "AQ",
+        crate::test_text::get("device_string"),
+        &"A".repeat(10_000),
+    ] {
         // A sign-in with junk instead of a mark goes on and gets a good one.
         let mark = remember(&DeviceMark::parse(junk), &ring(), reader, noon());
         assert!(knows(&mark, reader, noon()), "{junk:.10}");

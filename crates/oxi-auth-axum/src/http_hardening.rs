@@ -242,7 +242,7 @@ fn check_multi_hop(headers: &HeaderMap, name: &str) -> Result<(), HttpAuthError>
     Ok(())
 }
 
-/// Neighbor cookies from a host project may contain UTF-8 (e.g. `city=Алматы`) and HTTP/2 may
+/// Neighbor cookies from a host project may contain UTF-8 (for example a city name) and HTTP/2 may
 /// split `Cookie` across multiple header lines, so enforce a total byte cap and forbid ASCII
 /// control bytes without rejecting non-ASCII sibling cookies.
 fn check_cookie_headers(headers: &HeaderMap) -> Result<(), HttpAuthError> {

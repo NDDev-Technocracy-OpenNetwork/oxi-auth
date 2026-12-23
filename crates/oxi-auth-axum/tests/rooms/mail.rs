@@ -84,12 +84,16 @@ async fn letter_is_in_the_requested_language_and_its_code_works() {
     let env = TestEnv::start().await;
     let tenant = env.tenant("tenant-a").await;
     for (purpose, language, subject) in [
-        ("sign_in", Some("ru-KZ"), "Operator: код для входа"),
+        (
+            "sign_in",
+            Some("ru-KZ"),
+            crate::test_text::get("sign_in_subject"),
+        ),
         ("account_recovery", Some("en"), "Operator: password reset"),
         (
             "address_validation",
             None,
-            "Operator: электрондық поштаңызды растаңыз",
+            crate::test_text::get("alternate_sign_in_subject"),
         ),
     ] {
         let email = format!("{purpose}@example.test");

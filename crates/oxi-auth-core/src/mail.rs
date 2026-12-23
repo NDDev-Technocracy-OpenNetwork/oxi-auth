@@ -522,7 +522,16 @@ mod tests {
         assert_eq!(tag.as_str(), "kk-kz");
         assert_eq!(tag.primary().as_str(), "kk");
         for bad in [
-            "", "k", "kkkk", "kk_KZ", "kk-", "../kk", "kk\n", "қаз", "ru-", "1a",
+            "",
+            "k",
+            "kkkk",
+            "kk_KZ",
+            "kk-",
+            "../kk",
+            "kk\n",
+            crate::test_text::get("language_tag"),
+            "ru-",
+            "1a",
         ] {
             assert!(bad.parse::<Language>().is_err(), "{bad:?}");
         }

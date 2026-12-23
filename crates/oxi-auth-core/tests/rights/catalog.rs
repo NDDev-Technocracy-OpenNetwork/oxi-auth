@@ -61,7 +61,15 @@ fn an_organization_permission_brings_no_place_permission() {
 
 #[test]
 fn codes_are_plain_single_and_known() {
-    for code in ["", "*", "cases:*", "Cases", "cases view", "дела", "cases\n"] {
+    for code in [
+        "",
+        "*",
+        "cases:*",
+        "Cases",
+        "cases view",
+        crate::test_text::get("permission_name"),
+        "cases\n",
+    ] {
         let wrong = refusal(vec![spec(code, Scope::Place, &[])]);
         assert!(matches!(wrong, CatalogError::BadCode { .. }), "{code:?}");
     }

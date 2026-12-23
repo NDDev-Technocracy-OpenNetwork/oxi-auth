@@ -1,6 +1,6 @@
 # Words people build guessable passwords from. One lowercase word per line, `#` starts a comment.
 # Matching ignores case, spaces, and separators, and also finds a word typed in the other keyboard layout.
-# A stem (`компан`) also catches the other endings of the word.
+# A stem (the root of the Russian word for company) also catches the other endings of the word.
 
 # English
 password

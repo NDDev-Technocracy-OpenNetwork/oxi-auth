@@ -1,5 +1,9 @@
 //! Embeddable Axum 0.8 authentication router, typed principal extractors, and panic-free handlers.
 
+#[cfg(test)]
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 mod access;
 mod background;
 mod builder;

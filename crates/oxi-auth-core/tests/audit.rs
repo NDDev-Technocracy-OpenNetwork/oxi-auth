@@ -1,5 +1,8 @@
 //! What may and what may not get into the audit log.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 use chrono::{DateTime, Utc};
 use oxi_auth_core::audit::{
     ActionCode, AuditActor, AuditCode, AuditCursor, AuditEntry, AuditError, AuditResult,
@@ -36,7 +39,7 @@ fn a_code_has_no_room_for_a_text_an_address_or_a_name() {
         "he left",
         "unit@audit.test",
         "+7701",
-        "Үлгі",
+        crate::test_text::get("short_name"),
         &long,
     ] {
         assert_eq!(

@@ -78,9 +78,9 @@ async fn a_line_break_cannot_add_a_recipient() {
     }
 
     for name in [
-        "Театр\r\nBcc: spy@evil.example",
-        "Театр\nX",
-        "Театр\u{2028}X",
+        crate::test_text::get("sender_with_crlf"),
+        crate::test_text::get("sender_with_newline"),
+        crate::test_text::get("sender_with_separator"),
         " ",
     ] {
         let mut config = config(MailServer::Smtp(server.settings()));
@@ -98,16 +98,15 @@ async fn a_line_break_cannot_add_a_recipient() {
     let mut templates = project_templates();
     for template in &mut templates {
         if template.kind == MailKind::SIGN_IN_CODE {
-            template.subject =
-                "Для {% if person_name %}{{ person_name }}{% else %}вас{% endif %}".to_owned();
+            template.subject = crate::test_text::get("templated_subject").to_owned();
         }
     }
     let mut config = config(MailServer::Smtp(server.settings()));
     config.templates = MailTemplates::new(rules(), Default::default(), &templates).unwrap();
     let named = ProjectMailSender::new(config).unwrap();
     for name in [
-        "Айгүл\r\nBcc: spy@evil.example",
-        "Айгүл\u{85}Bcc: spy@evil.example",
+        crate::test_text::get("name_with_crlf"),
+        crate::test_text::get("name_with_separator"),
     ] {
         let mut mail = code_mail("ru");
         mail.data = mail.data.text("person_name", name);
@@ -120,9 +119,14 @@ async fn a_line_break_cannot_add_a_recipient() {
     assert_eq!(server.count().await, 0);
 
     let mut mail = code_mail("ru");
-    mail.data = mail.data.text("person_name", "Айгүл");
+    mail.data = mail
+        .data
+        .text("person_name", crate::test_text::get("given_name"));
     named.send(&mail).await.unwrap();
-    assert_eq!(server.latest().await["Subject"], "Для Айгүл");
+    assert_eq!(
+        server.latest().await["Subject"],
+        crate::test_text::get("recipient_subject")
+    );
 }
 
 #[tokio::test]

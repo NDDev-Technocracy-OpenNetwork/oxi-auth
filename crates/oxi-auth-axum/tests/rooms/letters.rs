@@ -86,7 +86,10 @@ async fn the_owner_is_warned_even_when_a_foreign_organization_was_attacked() {
     let hers = letters_to(&env, ALICE).await;
     assert_eq!(hers.len(), 1, "once for a lock, not for every attempt");
     let text = hers[0]["text"].as_str().unwrap();
-    assert!(text.contains("хатпен келген код"), "how to get in: {text}");
+    assert!(
+        text.contains(crate::test_text::get("security_notice")),
+        "how to get in: {text}"
+    );
     assert!(text.contains("(UTC+5)"), "{text}");
     assert!(text.contains("https://auth.example.test"), "{text}");
     assert!(text.contains("Chrome, Windows"), "{text}");

@@ -17,7 +17,7 @@ fn sender(server: &MockServer) -> ProjectMailSender {
     }));
     if let Some(project) = &mut config.project {
         project.reply_to = Some(SenderAddress {
-            name: "Помощь".to_owned(),
+            name: crate::test_text::get("reply_name").to_owned(),
             address: "help@one.example".to_owned(),
         });
     }
@@ -40,10 +40,10 @@ async fn the_same_letter_goes_through_resend() {
 
     let requests = server.received_requests().await.unwrap();
     let body: Value = requests[0].body_json().unwrap();
-    assert_eq!(body["from"], "Кітапхана <no-reply@one.example>");
-    assert_eq!(body["reply_to"], "Помощь <help@one.example>");
+    assert_eq!(body["from"], crate::test_text::get("formatted_from"));
+    assert_eq!(body["reply_to"], crate::test_text::get("formatted_reply"));
     assert_eq!(body["to"], json!([READER]));
-    assert_eq!(body["subject"], "Кітапхана: кіру коды");
+    assert_eq!(body["subject"], crate::test_text::get("mail_subject_ru"));
     assert_eq!(body["headers"]["Auto-Submitted"], "auto-generated");
     assert_eq!(body["headers"]["Content-Language"], "kk");
     for part in ["text", "html"] {

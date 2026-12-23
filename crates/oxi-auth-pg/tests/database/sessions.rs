@@ -710,7 +710,7 @@ async fn session_device_name_validation_and_sql_check_constraint() {
     let site = Site::start().await;
 
     // Valid trimmed device name, exact 64-char Unicode name, whitespace-only -> NULL, and NULL.
-    let exact_64 = "Я".repeat(MAX_DEVICE_NAME_CHARS);
+    let exact_64 = crate::test_text::get("device_character").repeat(MAX_DEVICE_NAME_CHARS);
     for (input, expected) in [
         (
             Some("  Chrome, Windows  ".to_owned()),

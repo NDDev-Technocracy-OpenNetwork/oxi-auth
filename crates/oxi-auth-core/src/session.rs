@@ -363,7 +363,7 @@ mod tests {
             Some("Chrome, Windows")
         );
 
-        let exact = "Я".repeat(MAX_DEVICE_NAME_CHARS);
+        let exact = crate::test_text::get("device_character").repeat(MAX_DEVICE_NAME_CHARS);
         assert_eq!(
             validate_device_name(Some(&exact)).unwrap(),
             Some(exact.as_str())

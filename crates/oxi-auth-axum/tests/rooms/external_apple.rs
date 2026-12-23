@@ -157,7 +157,7 @@ async fn apple_sign_in_returns_through_the_form_and_keeps_the_browser_check() {
     assert!(!started.asked.contains_key("code_challenge"));
 
     let user = json!({
-        "name": {"firstName": "Айгүл\u{202E}", "lastName": "Сәрсенова"},
+        "name": {"firstName": crate::test_text::get("bidi_name"), "lastName": crate::test_text::get("family_name")},
         "email": "victim@example.com"
     })
     .to_string();
@@ -191,12 +191,15 @@ async fn apple_sign_in_returns_through_the_form_and_keeps_the_browser_check() {
     assert!(session["access_token"].is_string());
     assert_eq!(
         session["suggested_name"],
-        json!({"given_name": "Айгүл", "family_name": "Сәрсенова"})
+        json!({"given_name": crate::test_text::get("given_name"), "family_name": crate::test_text::get("family_name")})
     );
     // Kept at once, and marked as a name nobody has confirmed.
     let id = session["person_id"].as_str().unwrap().parse().unwrap();
     let person = apple.env.pg.find_person(id).await.unwrap().unwrap();
-    assert_eq!(person.display_name.as_deref(), Some("Айгүл Сәрсенова"));
+    assert_eq!(
+        person.display_name.as_deref(),
+        Some(crate::test_text::get("full_name"))
+    );
     assert_eq!(person.name_confirmed_at, None);
     let exchange: HashMap<_, _> = apple.fake.exchanges().await.remove(0).into_iter().collect();
     assert_eq!(exchange["redirect_uri"], FORM_ADDRESS);

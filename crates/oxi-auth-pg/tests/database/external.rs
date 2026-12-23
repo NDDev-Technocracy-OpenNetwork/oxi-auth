@@ -162,14 +162,17 @@ async fn one_account_is_one_person_at_every_organization() {
     let world = World::start().await;
     refused!(world, visit(world.closed, "1"), AuthError::AccessDenied(_));
     let mut first = with_email(visit(world.open, "1"), &email("aigul"));
-    first.profile.name = Some("Тестовый Профиль".to_owned());
+    first.profile.name = Some(crate::test_text::get("external_profile").to_owned());
     let new = world.enter(&first).await.unwrap();
     assert!(new.is_new);
     assert!(role_names(&world.store, &new.member).await.is_empty());
     // The name and the address are only what the provider said.
     let person = world.store.find_person(new.member.person_id).await;
     let person = person.unwrap().unwrap();
-    assert_eq!(person.display_name.as_deref(), Some("Тестовый Профиль"));
+    assert_eq!(
+        person.display_name.as_deref(),
+        Some(crate::test_text::get("external_profile"))
+    );
     assert_eq!(person.name_confirmed_at, None);
     let by_email = world
         .store

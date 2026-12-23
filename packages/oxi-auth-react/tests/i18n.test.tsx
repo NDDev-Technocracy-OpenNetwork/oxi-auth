@@ -42,6 +42,7 @@ import {
   DE_AUTH_MESSAGES,
   EN_AUTH_MESSAGES,
   KK_AUTH_MESSAGES,
+  LOCALE_EXAMPLES,
   RU_AUTH_MESSAGES,
   TR_AUTH_MESSAGES,
 } from "./locales.ts";
@@ -252,8 +253,8 @@ describe("Localization (1..N languages), built-in ru/kk/en dictionaries, zero ha
   });
 
   for (const [code, status, topic] of [
-    ["address_proof_required", 403, /код|code|kod/i],
-    ["challenge_required", 403, /робот|robot/i],
+    ["address_proof_required", 403, LOCALE_EXAMPLES.codeTopic],
+    ["challenge_required", 403, LOCALE_EXAMPLES.robotTopic],
     ["invalid_dpop_proof", 401, /DPoP/],
   ] as const) {
     test(`resolves localized ${code} messages in built-in and custom dictionaries`, () => {
@@ -314,22 +315,22 @@ describe("Localization (1..N languages), built-in ru/kk/en dictionaries, zero ha
       assert.notEqual(kk, en, `Expected kk !== en for ${key}`);
       assert.notEqual(kk, ru, `Expected kk !== ru for ${key}`);
     }
-    assert.ok(/[әіңғүұқөһ]/i.test([...kkLeaves.values()].join(" ")));
+    assert.ok(LOCALE_EXAMPLES.kazakhLetters.test([...kkLeaves.values()].join(" ")));
 
     // extendMessages deeply overrides selected keys without mutating the base dictionary.
     const customized = extendMessages(builtInAuthMessages.ru, {
-      signIn: { title: "Вход в портал" },
-      legal: { termsNotice: "Правила пользования сервисом." },
-      roles: { projectPermissions: { "books.publish": "Публикация книг" } },
-      errors: { invalid_credentials: "Проверьте читательский билет и пароль." },
+      signIn: { title: LOCALE_EXAMPLES.signInTitle },
+      legal: { termsNotice: LOCALE_EXAMPLES.notice },
+      roles: { projectPermissions: { "books.publish": LOCALE_EXAMPLES.permission } },
+      errors: { invalid_credentials: LOCALE_EXAMPLES.incorrectCredentials },
     });
-    assert.equal(customized.signIn.title, "Вход в портал");
+    assert.equal(customized.signIn.title, LOCALE_EXAMPLES.signInTitle);
     assert.equal(customized.signIn.subtitle, RU_AUTH_MESSAGES.signIn.subtitle);
-    assert.equal(customized.legal.termsNotice, "Правила пользования сервисом.");
-    assert.equal(customized.errors.invalid_credentials, "Проверьте читательский билет и пароль.");
+    assert.equal(customized.legal.termsNotice, LOCALE_EXAMPLES.notice);
+    assert.equal(customized.errors.invalid_credentials, LOCALE_EXAMPLES.incorrectCredentials);
     assert.equal(customized.errors.not_found, RU_AUTH_MESSAGES.errors.not_found);
-    assert.equal(RU_AUTH_MESSAGES.signIn.title, "Вход в систему");
-    assert.equal(resolvePermissionLabel(customized, "books.publish"), "Публикация книг");
+    assert.equal(RU_AUTH_MESSAGES.signIn.title, LOCALE_EXAMPLES.originalTitle);
+    assert.equal(resolvePermissionLabel(customized, "books.publish"), LOCALE_EXAMPLES.permission);
     assert.equal(
       resolvePermissionLabel(customized, "auth.rights.ask"),
       RU_AUTH_MESSAGES.roles.modulePermissions["auth.rights.ask"],
@@ -770,7 +771,7 @@ describe("Localization (1..N languages), built-in ru/kk/en dictionaries, zero ha
       "en US",
       "en\r\nX-Injected: 1",
       "en\n",
-      "ru-КЗ",
+      LOCALE_EXAMPLES.invalidTag,
       `en-${"a".repeat(33)}`,
     ];
 

@@ -74,7 +74,7 @@ async fn the_log_has_the_reason_and_nothing_personal() {
         "aigul",
         "evil",
         CODE,
-        "код для входа",
+        crate::test_text::get("private_log_label"),
         PASSWORD,
         "Chaos",
     ] {

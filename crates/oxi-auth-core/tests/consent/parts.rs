@@ -21,7 +21,7 @@ fn words_take_no_sentences_and_no_personal_data() {
         "",
         "Parent",
         "2nd",
-        "анна",
+        crate::test_text::get("consent_code"),
         "a b",
         "unit@consent.test",
         "+12025550100",
@@ -33,7 +33,7 @@ fn words_take_no_sentences_and_no_personal_data() {
     for good in ["1", "2.1", "2026-12-01", "v3_final"] {
         assert!(VersionLabel::new(good).is_ok(), "{good}");
     }
-    for bad in ["", "1 ", "V1", "версия"] {
+    for bad in ["", "1 ", "V1", crate::test_text::get("version_label")] {
         assert!(VersionLabel::new(bad).is_err(), "{bad}");
     }
     for good in ["kk", "ru", "kk-Cyrl", "zh-Hans-CN", "yue"] {
@@ -46,14 +46,19 @@ fn words_take_no_sentences_and_no_personal_data() {
         "kk-",
         "kk_KZ",
         "-kk",
-        "казахский",
+        crate::test_text::get("language_name"),
         "kk-x",
         "abcd",
     ] {
         assert!(Language::new(bad).is_err(), "{bad}");
     }
     assert!(TextLink::new("s3:policies/1/kk").is_ok());
-    for bad in ["", "a b", "https://тест.example", &"a".repeat(1025)] {
+    for bad in [
+        "",
+        "a b",
+        crate::test_text::get("document_url"),
+        &"a".repeat(1025),
+    ] {
         assert!(TextLink::new(bad).is_err(), "{bad}");
     }
 }

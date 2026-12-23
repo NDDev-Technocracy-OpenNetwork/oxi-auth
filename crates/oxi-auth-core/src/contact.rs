@@ -20,7 +20,7 @@
 //! # Where the look-alike protection ends
 //!
 //! A Cyrillic letter inside a mailbox name is refused. A domain that only looks like another one
-//! (`сора.example`) is a real, different domain with its own key, so nobody signs in as someone else;
+//! (for example Cyrillic letters followed by .example) is a distinct domain with its own key, so nobody signs in as someone else;
 //! [`Contact::display`] shows it as `xn--` to keep the reader from being fooled. Look-alikes
 //! within ASCII (`l` and `1`) are not detected.
 

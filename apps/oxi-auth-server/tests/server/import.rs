@@ -83,7 +83,7 @@ async fn a_check_an_import_and_a_repeat_tell_the_same_story() {
         person(&site, "one@example.org", true),
         person(&site, "waits@example.org", false),
         person(&site, "ONE@example.org", true),
-        person(&site, "имя@example.org", true),
+        person(&site, crate::test_text::get("import_contact"), true),
     ];
     let mut forgotten = person(&site, "x@example.org", true);
     forgotten.as_object_mut().unwrap().remove("contacts");

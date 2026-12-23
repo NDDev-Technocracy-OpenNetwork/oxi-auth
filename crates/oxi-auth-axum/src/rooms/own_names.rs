@@ -422,8 +422,8 @@ mod tests {
     #[test]
     fn unknown_name_makes_a_valid_synthetic_email() {
         let tenant = Uuid::now_v7();
-        let a = TypedName::parse("АБ-12345").unwrap();
-        let b = TypedName::parse("АБ-12346").unwrap();
+        let a = TypedName::parse(crate::test_text::get("card_upper")).unwrap();
+        let b = TypedName::parse(crate::test_text::get("card_lower")).unwrap();
         let email_a = unknown_email(tenant, "card", &a).unwrap();
         let email_b = unknown_email(tenant, "card", &b).unwrap();
         assert_eq!(email_a, unknown_email(tenant, "card", &a).unwrap());

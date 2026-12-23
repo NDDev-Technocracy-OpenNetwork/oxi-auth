@@ -4,6 +4,9 @@
 //! To repeat a failed history:
 //! `CONSENT_SEED=<number> CONSENT_HISTORIES=1 cargo test -p oxi-auth-core --test consent`.
 
+#[path = "../../../../tests/i18n/mod.rs"]
+mod test_text;
+
 mod commands;
 mod erasure;
 mod history;

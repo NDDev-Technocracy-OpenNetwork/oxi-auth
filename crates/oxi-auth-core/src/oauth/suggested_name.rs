@@ -93,24 +93,30 @@ mod tests {
     #[test]
     fn both_name_parts_are_read_and_the_email_is_not() {
         let name = read(serde_json::json!({
-            "name": { "firstName": " Үлгі ", "lastName": "T'ест-Unit" },
+            "name": { "firstName": crate::test_text::get("padded_given_name"), "lastName": crate::test_text::get("compound_family_name") },
             "email": "victim@example.com"
         }))
         .unwrap();
-        assert_eq!(name.given_name.as_deref(), Some("Үлгі"));
-        assert_eq!(name.family_name.as_deref(), Some("T'ест-Unit"));
+        assert_eq!(
+            name.given_name.as_deref(),
+            Some(crate::test_text::get("short_name"))
+        );
+        assert_eq!(
+            name.family_name.as_deref(),
+            Some(crate::test_text::get("compound_family_name"))
+        );
         assert!(
             !serde_json::to_string(&name)
                 .unwrap()
                 .contains("victim@example.com")
         );
-        assert!(!format!("{name:?}").contains("Үлгі"));
+        assert!(!format!("{name:?}").contains(crate::test_text::get("short_name")));
     }
 
     #[test]
     fn invisible_and_direction_characters_are_removed_and_length_is_capped() {
         let name = read(serde_json::json!({
-            "name": { "firstName": "Tag\u{202E}\u{0000}\r\n\u{2066}\u{FEFF}", "lastName": "я".repeat(5000) }
+            "name": { "firstName": "Tag\u{202E}\u{0000}\r\n\u{2066}\u{FEFF}", "lastName": crate::test_text::get("wide_character").repeat(5000) }
         }))
         .unwrap();
         assert_eq!(name.given_name.as_deref(), Some("Tag"));
