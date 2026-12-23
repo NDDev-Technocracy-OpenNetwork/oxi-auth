@@ -105,6 +105,17 @@ impl Site {
 pub struct Sites(Arc<[Site]>);
 
 impl Sites {
+    /// Site switches require an exact registered HTTPS origin with a fixed organization
+    /// and place. Do not use the single-site proxy fallback for a destination.
+    pub(crate) fn switch_place(&self, origin: &str) -> AuthResult<(Uuid, Uuid)> {
+        self.0
+            .iter()
+            .find(|s| s.origin == origin && s.scheme() == "https")
+            .and_then(|s| s.place)
+            .map(|p| (p.tenant_id, p.place_id))
+            .ok_or(AuthError::UnknownSite)
+    }
+
     pub fn new(sites: Vec<Site>) -> AuthResult<Self> {
         if sites.is_empty() {
             return Err(AuthError::InvalidConfig(

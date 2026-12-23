@@ -53,6 +53,20 @@ impl SessionStore for PgAuthStore {
         Ok(live)
     }
 
+    async fn check_browser_session_at(
+        &self,
+        tenant_id: Uuid,
+        session_id: Uuid,
+        origin: &str,
+        now: DateTime<Utc>,
+    ) -> AuthResult<Option<LiveSession>> {
+        let mut tx = self.db.tenant_read(tenant_id).await?;
+        let live =
+            find_live_session_scoped(&mut tx, tenant_id, session_id, now, Some(origin)).await?;
+        tx.commit().await?;
+        Ok(live)
+    }
+
     async fn refresh_session(&self, attempt: RefreshAttempt) -> AuthResult<RefreshOutcome> {
         // Verify HMAC and origin on a read-only snapshot before opening a write transaction or
         // taking FOR UPDATE, so forged tokens with a stolen session_id never contend for row locks.
@@ -272,6 +286,16 @@ pub(super) async fn find_live_session<M>(
     session_id: Uuid,
     now: DateTime<Utc>,
 ) -> AuthResult<Option<LiveSession>> {
+    find_live_session_scoped(tx, tenant_id, session_id, now, None).await
+}
+
+async fn find_live_session_scoped<M>(
+    tx: &mut AuthTx<'_, M>,
+    tenant_id: Uuid,
+    session_id: Uuid,
+    now: DateTime<Utc>,
+    browser_origin: Option<&str>,
+) -> AuthResult<Option<LiveSession>> {
     // `unnest` and not `up.id = ANY (l.path)`: on a general plan the latter reads every place
     // of the organization.
     let row = sqlx::query(concat!(
@@ -285,12 +309,15 @@ pub(super) async fn find_live_session<M>(
         JOIN membership m ON m.tenant_id = s.tenant_id AND m.id = s.membership_id
         JOIN tenant_access a ON a.tenant_id = s.tenant_id
         JOIN place l ON l.tenant_id = s.tenant_id AND l.id = s.place_id
-        WHERE s.tenant_id = $1 AND s.id = $2 AND "#,
+        WHERE s.tenant_id = $1 AND s.id = $2
+          AND ($4::text IS NULL OR (s.origin = $4 AND s.platform = 'browser'))
+          AND "#,
         live_session_condition!(),
     ))
     .bind(tenant_id)
     .bind(session_id)
     .bind(now)
+    .bind(browser_origin)
     .fetch_optional(tx.conn())
     .await
     .map_err(map_pg_err)?;
