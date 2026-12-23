@@ -194,6 +194,7 @@ fn compile_checked_connect_symbols() -> BTreeSet<&'static str> {
         use oxi_auth_core::sign_in::SignInRules;
         use oxi_auth_verify::{AccessPolicy, PrincipalKind, TokenVerifier};
 
+        let _ = oxi_auth_core::ports::BreachListKind::Production;
         let _ = &args.new_person.password_hash;
         let _ = mark_imported_hash;
         let _: fn(Contact, chrono::DateTime<chrono::Utc>) -> NewContact = NewContact::imported;
@@ -277,6 +278,7 @@ fn compile_checked_connect_symbols() -> BTreeSet<&'static str> {
     let _ = compile_witness;
 
     BTreeSet::from([
+        "BreachListKind::Production",
         "NewPerson::password_hash",
         "imported_password::mark_imported_hash",
         "NewContact::imported",
@@ -409,6 +411,7 @@ async fn local_filter_is_test_only_and_rejects_listed_passwords() {
         .join("../../..")
         .join(fixture);
     let breached = BreachedPasswordFile::open(&path).unwrap();
+    assert_ne!(breached.info().kind, BreachListKind::Production);
     let gate = PasswordGate::new(
         Arc::from(DynBreachChecker::new_box(breached)),
         WeakPasswordList::builtin(),
