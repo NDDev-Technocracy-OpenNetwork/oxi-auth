@@ -52,6 +52,7 @@ mod sign_in;
 mod sign_in_methods;
 mod sign_in_rules;
 mod signing_keys;
+mod site_switch;
 mod sites;
 mod system;
 mod takeover;

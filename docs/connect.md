@@ -717,6 +717,56 @@ Redeeming a code releases one unanswered send for its original source. The send 
 
 On `429 rate_limited`, follow [the retry rules](refusals.md#email-delivery-and-verification). When upgrading from a build that issued codes without a sign-in binding, restart unfinished email sign-ins on the new build.
 
+### One sign-in for six places
+
+On one host, select a branch in the application and use its ID in every permission check and query as in section 8. For different hosts, the embedded [Pedal example](../examples/host/pedal/src/site_switch.rs) keeps one browser session on the server. Each host has its own opaque browser handle. The project supplies the HTTP routes. The standalone service exposes no site switch endpoint.
+
+**Register the sites.** Set the staff builder's `sites` to the result of `staff_sites` with six existing branch UUIDs in stable order. Use one staff state, database and session store. Keep riders separate. Only exact registered HTTPS origins with a fixed organization and place qualify. Resolve origins from the actual request and trusted server configuration.
+
+[`pedal/src/site_switch.rs`](../examples/host/pedal/src/site_switch.rs):
+
+```rust
+pub fn staff_sites(company: Uuid, branches: [Uuid; 6]) -> AuthResult<Sites> {
+    let mut sites = Vec::new();
+    for (number, branch) in branches.into_iter().enumerate() {
+        let origin = format!("https://branch-{number}.example");
+        sites.push(Site::new(&origin)?.of_place(company, branch));
+    }
+    Sites::new(sites)
+}
+```
+
+**After sign-in.** Complete normal staff login and MFA. Call the example's `attach` with the verified employee. Never take the login identifiers from the browser. Keep the returned `SitePass` behind a new random host-only handle. Store one token pair per session and serialize rotation and logout under a shared lock. Refresh only at the original origin.
+
+**From A to B.** Use a fixed landing page and keep the return path on the server. Only allow application paths. Initiate the visit from an authenticated, CSRF-protected action on A. Associate the pending request with this browser, the session and B. The destination also needs a fresh secret per visit, following the [S256 binding pattern](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1).
+
+1. On B, start an `Arrival`. Keep it briefly on B behind a random, single-use browser handle. Bind its challenge to the original pending request on the server. Never let an unrelated browser choose a challenge for A's session.
+2. On A, verify the source handle and pending request. Call `leave` with the current pass, actual origin, registered destination and challenge. Both places must grant `bikes.view`. The code expires after **45 seconds**. Pass only the code in the destination page's URL fragment. Keep credentials, codes and verifiers out of query strings, logs, referrers and third-party scripts.
+3. On B, load the fixed landing page, remove the fragment from browser history immediately and submit the code in a same-origin POST. Use no-store responses, a strict referrer policy and CSRF checks. Keep each cookie host-only, `Secure`, `HttpOnly` and `SameSite=Strict`. The landing page must work without the cookie on the first cross-site navigation.
+4. Resolve and remove B's pending arrival using the local browser handle. Call `finish`. PostgreSQL consumes the code once. Oxi rechecks both places, the membership and the original session. Under the shared lock match the session, person, membership and organization to the live login. If it is gone, refuse the visit. Issue B's local handle only after all checks pass.
+
+[`pedal/src/site_switch.rs`](../examples/host/pedal/src/site_switch.rs):
+
+```rust
+pub async fn leave(
+    auth: &AuthRouterState,
+    current: &SitePass,
+    actual_origin: &str,
+    destination: &str,
+    challenge: &str,
+) -> AuthResult<SecretString> {
+    SiteSwitch::new(auth, BIKES_VIEW)
+        .issue(current, actual_origin, destination, challenge)
+        .await
+}
+```
+
+**Every operation.** Call `check` with the local pass, actual origin and operation permission. Keep application checks in place and filter queries by the authorized branch. For writes, also require both permissions inside the transaction as in section 8. The pass supplies no step-up. Obtain any required confirmation separately at the destination. To move again, repeat the exchange with a new code.
+
+**Exit.** Log out the shared session at the original origin and remove all local handles and pending visits for that session. Revocation, a locked session or a missing login blocks every handle. Losing a permission at one branch blocks that branch without changing permissions elsewhere. DPoP-bound, exchanged and app sessions cannot be attached. Custom stores must implement `check_browser_session_at` to opt in.
+
+Run `cargo test --locked -p oxi-auth-axum --test http_integration -- site_switch` for the [six-place flow](../crates/oxi-auth-axum/tests/rooms/site_switch.rs) on PostgreSQL.
+
 ## 7. Protect your own routes
 
 ### Sign in and read a rider profile

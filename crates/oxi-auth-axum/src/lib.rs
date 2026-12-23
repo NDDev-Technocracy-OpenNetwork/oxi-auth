@@ -14,6 +14,7 @@ mod openapi;
 mod operator_door;
 mod preflight;
 mod rooms;
+mod site_switch;
 mod sites;
 pub mod state;
 pub mod telemetry;
@@ -52,6 +53,7 @@ pub use openapi::openapi;
 #[cfg(unix)]
 pub use operator_door::OperatorDoor;
 pub use rooms::{check_can, start_replacement};
+pub use site_switch::{SitePass, SiteSwitch};
 pub use sites::{CurrentSite, Site, Sites};
 pub use state::{AuthRouterState, TelegramBotConfig, TrustedProxyNet};
 pub use verifier::LocalJwksPrincipal;

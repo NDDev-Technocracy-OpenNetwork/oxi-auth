@@ -46,4 +46,5 @@ pub mod error;
 pub mod mail;
 pub mod permissions;
 pub mod riders;
+pub mod site_switch;
 pub mod staff;

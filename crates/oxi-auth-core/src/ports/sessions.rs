@@ -26,6 +26,18 @@ pub trait SessionStore: Send + Sync {
         now: DateTime<Utc>,
     ) -> impl Future<Output = AuthResult<Option<LiveSession>>> + Send;
 
+    /// As for [`Self::check_session`], also requiring a browser session opened at
+    /// this exact origin. Only stores which can check both may enable site switching.
+    fn check_browser_session_at(
+        &self,
+        _tenant_id: Uuid,
+        _session_id: Uuid,
+        _origin: &str,
+        _now: DateTime<Utc>,
+    ) -> impl Future<Output = AuthResult<Option<LiveSession>>> + Send {
+        async { Ok(None) }
+    }
+
     /// Prolong the session in the order described in [`crate::refresh`]. A theft closes it and
     /// goes to the audit log in the same transaction.
     ///
