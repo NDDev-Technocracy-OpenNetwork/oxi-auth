@@ -161,7 +161,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeBaseUrl(baseUrl: string): string {
-  return baseUrl.replace(/\/+$/, "");
+  let end = baseUrl.length;
+  while (end > 0 && baseUrl[end - 1] === "/") {
+    end--;
+  }
+  return baseUrl.slice(0, end);
 }
 
 function buildQuery(params: Readonly<Record<string, string | number | undefined>>): string {
