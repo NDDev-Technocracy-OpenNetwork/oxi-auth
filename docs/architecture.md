@@ -48,6 +48,8 @@ Every operation takes its locks in this order and never goes back:
 
 An import from an older system first waits for its turn among the imports (`src/store/import.rs`), before the queue of the organization.
 
+For a project write authorized by an operator key, take the organization queue first, then the shared operator-key lock before locking any rows. Key issuance, replacement, revocation and recovery take the exclusive operator-key lock. The shared lock lasts through the outer transaction, including after a successful return from `in_tenant`. Key expiry is evaluated when access is checked.
+
 An operation may skip a step. Two operations that follow the order cannot wait for each other in a circle.
 
 The queue is `AuthTx::change_rights` for whoever changes rights and `AuthTx::rely_on_rights` for whoever writes on the strength of them (`src/organization.rs`). Nobody locks the row of an organization: under a stream of others a change waited for minutes. A person is locked with `FOR NO KEY UPDATE`, because `FOR UPDATE` would stop every insert of a row that points at them. An external account nobody has yet has no row to lock, so its first sign-in takes an advisory lock between the queue and the person (`src/store/external.rs`).

@@ -39,6 +39,8 @@ The socket identifies the local transport. It cannot identify a remote network o
 
 For an embedded site, extract `AuthPrincipal` and `CurrentSite`. Resolve the place with `site.known()?.place_for(caller.tenant_id())?` before calling `require_access`. The host must select the place on every request. A route that requires `InteractiveUserExtractor` remains a human-only route.
 
+For a project write, use the key ID from the extracted `Principal::Operator`. Call `oxi_auth_pg::store::require_operator(tx, key_id, place)` inside `in_tenant` on the project's transaction before locking rows. Use the same transaction for the write. The check reads key status through the identity pool and holds a shared lock against revocation until commit or rollback. Check expiry on each request and keep transactions short.
+
 1. In an isolated installation, create a short-lived test key. Over the local socket, `GET /v1/auth/keys/current` must return `caller = operator`. For a site request send the actual `Host` and the organization's `X-Tenant-Id`.
 2. Check each configured host against its expected place. An unknown host, another organization's identifier or an absent key must be refused.
 3. Use only a disposable key for the negative test on the ordinary listener. Expect 401 and `operator_key_outside`. Never send a production key to this listener.

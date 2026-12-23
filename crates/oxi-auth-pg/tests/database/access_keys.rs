@@ -15,8 +15,9 @@ use oxi_auth_core::delegation::{
 };
 use oxi_auth_core::people::{NewContact, NewMembership, NewPerson, StartingRole};
 use oxi_auth_core::ports::{
-    AccessKeyStore, AgentStore, AuditStore, ByServer, DelegationStore, KeyActor, NewAgent,
-    NewKeyRequest, NewOrganization, NewService, PeopleStore, PlaceSpec, PlaceStore, ServiceStore,
+    AccessKeyStore, AgentStore, AuditStore, ByServer, DelegationStore, ErasureStore, KeyActor,
+    NewAgent, NewKeyRequest, NewOrganization, NewService, PeopleStore, PlaceSpec, PlaceStore,
+    ServiceStore,
 };
 use oxi_auth_core::rights::{
     Confirmation, ConfirmationRule, DenialAnswer, Performer, PermissionCatalog, PermissionSpec,
@@ -177,6 +178,166 @@ async fn every_organization_is_told_about_a_key_of_operator() {
         .await
         .unwrap();
     assert_eq!(total, 11, "a repeated revocation is not told again");
+}
+
+async fn operator_project(database: &Database) -> (sqlx::PgPool, PgAuthStore, Uuid, Uuid) {
+    let pool = database.pool(PROJECT_APP, 1).await;
+    let target = Target::reader();
+    let db = AuthDb::connect(
+        target.schema,
+        target.rule,
+        AuthPools::shared_login(&pool.connect_options(), 1),
+        target.catalog,
+    )
+    .await
+    .unwrap()
+    .with_lock_timeout(std::time::Duration::from_millis(250));
+    let store = PgAuthStore::new(db);
+    let org = Uuid::now_v7();
+    super::support::organization(&store, org).await;
+    let issued = store
+        .issue_access_key(
+            NewKeyRequest {
+                holder: Holder::Operator,
+                expires_at: None,
+                by: KeyActor::System,
+            },
+            &SystemClock,
+        )
+        .await
+        .unwrap();
+    (pool, store, org, issued.row.id)
+}
+
+#[tokio::test]
+async fn require_operator_checks_place_and_refuses_a_revoked_key_inside_the_project() {
+    let database = Database::with(&Target::reader()).await;
+    let (pool, store, org, key) = operator_project(&database).await;
+    let foreign = Uuid::now_v7();
+    super::support::organization(&store, foreign).await;
+    let mut project = pool.begin().await.unwrap();
+    let db = store.db();
+    let result = db
+        .in_tenant(&mut project, org, async |tx| {
+            require_operator(tx, key, foreign).await
+        })
+        .await;
+    assert!(
+        matches!(result, Err(AuthError::Denied(d)) if d.for_caller() == DenialAnswer::PlaceNotFound)
+    );
+
+    // The failed savepoint released its locks, even though the project is still open.
+    assert!(
+        store
+            .revoke_access_key(Holder::Operator, key, KeyActor::System, &SystemClock)
+            .await
+            .unwrap()
+    );
+    let result = db
+        .in_tenant(&mut project, org, async |tx| {
+            require_operator(tx, key, org).await
+        })
+        .await;
+    assert!(matches!(result, Err(AuthError::KeyRefused)));
+    project.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn require_operator_holds_a_shared_lock_until_project_commit() {
+    let database = Database::with(&Target::reader()).await;
+    let (pool, store, org, key) = operator_project(&database).await;
+    let db = store.db();
+    let mut project = pool.begin().await.unwrap();
+    db.in_tenant(&mut project, org, async |tx| {
+        require_operator(tx, key, org).await
+    })
+    .await
+    .unwrap();
+    let mut other = db.tenant_read(org).await.unwrap();
+    assert_eq!(
+        require_operator(&mut other, key, org).await.unwrap(),
+        Source::Operator { key }
+    );
+    other.commit().await.unwrap();
+    let mut writer = db.tenant_write(org).await.unwrap();
+    assert!(matches!(writer.change_rights().await, Err(AuthError::Busy)));
+    writer.rollback().await.unwrap();
+    assert!(matches!(
+        store
+            .revoke_access_key(Holder::Operator, key, KeyActor::System, &SystemClock)
+            .await,
+        Err(AuthError::Busy)
+    ));
+    project.commit().await.unwrap();
+    // Auditing the revocation in every organization must not need the rights queue.
+    let mut writer = pool.begin().await.unwrap();
+    db.in_tenant(&mut writer, org, async |tx| tx.change_rights().await)
+        .await
+        .unwrap();
+    assert!(
+        store
+            .revoke_access_key(Holder::Operator, key, KeyActor::System, &SystemClock)
+            .await
+            .unwrap()
+    );
+    writer.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn require_operator_blocks_recovery_until_project_rollback() {
+    let database = Database::with(&Target::reader()).await;
+    let (pool, store, org, key) = operator_project(&database).await;
+    let db = store.db();
+    let recovery = Uuid::now_v7();
+    let now = Utc::now();
+    store.begin_recovery(recovery, now, now).await.unwrap();
+    let mut project = pool.begin().await.unwrap();
+    db.in_tenant(&mut project, org, async |tx| {
+        require_operator(tx, key, org).await
+    })
+    .await
+    .unwrap();
+    assert!(matches!(
+        store.close_all_access_for_recovery(recovery, now).await,
+        Err(AuthError::Busy)
+    ));
+    project.rollback().await.unwrap();
+    store
+        .close_all_access_for_recovery(recovery, now)
+        .await
+        .unwrap();
+    assert!(!db.operator_key_is_live(key, Utc::now()).await.unwrap());
+}
+
+#[tokio::test]
+async fn require_operator_uses_fresh_time_inside_an_older_transaction() {
+    let database = Database::with(&Target::reader()).await;
+    let (pool, store, org, _) = operator_project(&database).await;
+    let mut project = pool.begin().await.unwrap();
+    let end: DateTime<Utc> = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(&mut *project)
+        .await
+        .unwrap();
+    // The key was live at transaction start, but has expired by the time we check it.
+    let issued = store
+        .issue_access_key(
+            NewKeyRequest {
+                holder: Holder::Operator,
+                expires_at: Some(end),
+                by: KeyActor::System,
+            },
+            &ManualClock::new(end - Duration::minutes(1)),
+        )
+        .await
+        .unwrap();
+    let result = store
+        .db()
+        .in_tenant(&mut project, org, async |tx| {
+            require_operator(tx, issued.row.id, org).await
+        })
+        .await;
+    assert!(matches!(result, Err(AuthError::KeyRefused)));
+    project.rollback().await.unwrap();
 }
 
 /// Neither mode has the right, whatever the code does.
