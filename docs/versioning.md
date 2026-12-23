@@ -1,10 +1,12 @@
 # Versioning and safe upgrades
 
-The workspace manifest identifies this source snapshot as `v0.2.1`. The first public
-release establishes the compatibility baseline. Before then, `just compat` compares
-this source with a copy that includes a probe migration.
+The signed `v1.0.0` tag establishes the compatibility baseline for the server,
+the seven Rust crates and the React package. Development snapshots identified
+as `v0.2.1` preceded this baseline. At the first tag, `just compat` compares
+the source with a copy containing a probe migration. Subsequent releases
+exercise the preceding public tag on the same database.
 
-## Before 1.0
+## 1.0 acceptance criteria
 
 The [six-place example](connect.md#one-sign-in-for-six-places) and its [integration tests](../crates/oxi-auth-axum/tests/rooms/site_switch.rs) must pass before 1.0. Verify one staff sign-in, one session, separate permissions per place and no transferred step-up. Reject a replay, concurrent second redemption, wrong destination, wrong browser, expired code, missing permission and a pending visit after logout or revocation. Verify that all previously opened places close with the session. Repeat the flow in a browser against the integrated host application.
 
@@ -18,6 +20,16 @@ The standalone `oxi-auth-server` binary uses the same checkout. The React packag
 in [packages/oxi-auth-react](../packages/oxi-auth-react). The independent
 [oxi-auth-verify](https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth-verify) project supplies the Rust verifier and core
 at Git tag `v0.4.0` and the examples for all nine languages.
+
+Within 1.x we preserve existing public Rust calls, React exports and TypeScript
+types, HTTP v1 request and response contracts, refusal codes and access-token
+semantics. Compatible additions may ship in minor releases. Clients should
+allow additional response fields and handle unfamiliar refusal codes safely.
+Breaking changes require a major release. The server and the immediately
+preceding stable release must be able to share a database during rollout
+and rollback. The 1.0 server is tested with the 0.4.0 verifier for token
+validation, key rotation and logout. The verifier follows its own release
+cycle. A new verifier version requires a new interoperability check.
 
 ## 2. Semantic Versioning
 
