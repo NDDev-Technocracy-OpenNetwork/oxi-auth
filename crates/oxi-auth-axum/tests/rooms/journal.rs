@@ -43,12 +43,37 @@ impl Visit for Fields {
 struct Journal(Arc<Mutex<Vec<(String, Fields)>>>);
 
 impl Journal {
-    fn take_names(&self) -> Vec<String> {
-        self.take().into_iter().map(|(name, _)| name).collect()
+    fn take_names(&self, requests: usize) -> Vec<String> {
+        self.take(requests)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
     }
 
-    fn take(&self) -> Vec<(String, Fields)> {
-        std::mem::take(&mut self.0.lock().unwrap())
+    fn take(&self, requests: usize) -> Vec<(String, Fields)> {
+        let mut events = std::mem::take(&mut self.0.lock().unwrap());
+        let mut completed = 0;
+        events.retain(|(name, Fields(fields))| {
+            if name != "http_request_completed" {
+                return true;
+            }
+            assert_eq!(
+                fields.keys().map(String::as_str).collect::<Vec<_>>(),
+                [
+                    "latency_bucket",
+                    "message",
+                    "method",
+                    "route_template",
+                    "service_alias",
+                    "status_class",
+                    "trace_id"
+                ]
+            );
+            completed += 1;
+            false
+        });
+        assert_eq!(completed, requests, "one completion per HTTP request");
+        events
     }
 }
 
@@ -108,7 +133,7 @@ async fn failures_of_the_service_are_named_and_mistakes_of_people_are_not_writte
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     let (status, _) = login(&env.app, tenant, PASSWORD).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(journal.take().is_empty());
+    assert!(journal.take(3).is_empty());
 
     // Nobody can sign in without a key, and the journal tells it from a lost database.
     for (app, name, category) in [
@@ -117,7 +142,7 @@ async fn failures_of_the_service_are_named_and_mistakes_of_people_are_not_writte
     ] {
         let (status, trace) = login(app, tenant, PASSWORD).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        let events = journal.take();
+        let events = journal.take(1);
         assert_eq!(events.len(), 1);
         let (written, Fields(fields)) = &events[0];
         assert_eq!(written, name);
@@ -155,7 +180,7 @@ async fn stolen_session_is_reported_once_and_without_its_owner() {
     let journal = Journal::default();
     let _listening = listen(&journal);
     assert_eq!(refresh().await, StatusCode::OK);
-    assert!(journal.take().is_empty());
+    assert!(journal.take(1).is_empty());
 
     env.clock.advance(Duration::minutes(6));
     let (first, second) = tokio::join!(refresh(), refresh());
@@ -164,7 +189,7 @@ async fn stolen_session_is_reported_once_and_without_its_owner() {
         (StatusCode::UNAUTHORIZED, StatusCode::UNAUTHORIZED)
     );
     assert_eq!(refresh().await, StatusCode::UNAUTHORIZED);
-    let events = journal.take();
+    let events = journal.take(3);
     assert_eq!(events.len(), 1, "one event for one closed session");
     let (name, Fields(fields)) = &events[0];
     assert_eq!(name, "session_theft_detected");
@@ -218,7 +243,7 @@ async fn every_lock_is_reported_once() {
             for _ in 1..5 {
                 assert_eq!(guess(path, body.clone()).await, StatusCode::UNAUTHORIZED);
             }
-            assert!(journal.take().is_empty());
+            assert!(journal.take(4).is_empty());
             // Guesses that arrive together, and later ones, belong to the same lock.
             let _ = tokio::join!(
                 guess(path, body.clone()),
@@ -226,7 +251,7 @@ async fn every_lock_is_reported_once() {
                 guess(path, body.clone())
             );
             assert_eq!(guess(path, body.clone()).await, StatusCode::FORBIDDEN);
-            assert_eq!(journal.take_names(), [event]);
+            assert_eq!(journal.take_names(4), [event]);
             reopen_unknown_devices(env.state.attempts(), person, method)
                 .await
                 .unwrap();
@@ -257,7 +282,10 @@ async fn a_full_password_queue_has_its_own_name() {
             .iter()
             .filter(|status| **status == StatusCode::SERVICE_UNAVAILABLE)
             .count();
-        assert_eq!(journal.take_names(), vec!["password_queue_full"; refused]);
+        assert_eq!(
+            journal.take_names(answers.len()),
+            vec!["password_queue_full"; refused]
+        );
         if refused > 0 {
             return;
         }
@@ -286,8 +314,8 @@ async fn key_of_operator_at_the_ordinary_address_raises_an_alarm() {
         let bearer = format!("Bearer {key}");
         let (status, ..) = send_get(&app, "/", &[(AUTHORIZATION.as_str(), &bearer)]).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
-        let events = journal.take();
-        assert_eq!(events.len(), alarms, "{key}");
+        let events = journal.take(0);
+        assert_eq!(events.len(), alarms);
         for (name, Fields(fields)) in &events {
             assert_eq!(name, "operator_key_outside");
             assert!(!format!("{fields:?}").contains(issued.row.code.as_str()));
