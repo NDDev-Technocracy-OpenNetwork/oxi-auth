@@ -284,6 +284,50 @@ async fn require_operator_holds_a_shared_lock_until_project_commit() {
 }
 
 #[tokio::test]
+async fn require_operator_holds_revocation_until_project_rollback() {
+    let target = Target::reader();
+    let database = Database::with(&target).await;
+    let (pool, store, org, key) = operator_project(&database).await;
+    let revoker = database.connect(&target).await.unwrap();
+    let mut project = pool.begin().await.unwrap();
+    store
+        .db()
+        .in_tenant(&mut project, org, async |tx| {
+            require_operator(tx, key, org).await
+        })
+        .await
+        .unwrap();
+
+    // Observe the wait after the savepoint has been released, then let the same revoke finish.
+    let revoke = revoker.revoke_access_key(Holder::Operator, key, KeyActor::System, &SystemClock);
+    let (revoked, ()) = tokio::join!(revoke, async {
+        let waiting = "SELECT EXISTS (SELECT FROM pg_catalog.pg_locks
+            WHERE locktype = 'advisory' AND NOT granted
+            AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+        tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            while !sqlx::query_scalar::<_, bool>(waiting)
+                .fetch_one(&mut *project)
+                .await
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the project must block the revocation");
+        project.rollback().await.unwrap();
+    });
+    assert!(revoked.unwrap());
+
+    let mut next = store.db().tenant_read(org).await.unwrap();
+    assert!(matches!(
+        require_operator(&mut next, key, org).await,
+        Err(AuthError::KeyRefused)
+    ));
+    next.rollback().await.unwrap();
+}
+
+#[tokio::test]
 async fn require_operator_blocks_recovery_until_project_rollback() {
     let database = Database::with(&Target::reader()).await;
     let (pool, store, org, key) = operator_project(&database).await;
