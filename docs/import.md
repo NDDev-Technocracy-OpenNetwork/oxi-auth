@@ -1,27 +1,27 @@
-# Универсальный перенос людей, паролей и сессий из старого проекта
+# Import people, passwords and sessions from an existing project
 
-`oxi-auth` предоставляет универсальный порт переноса (`ImportStore` + `ImportAdapter` в `oxi-auth-core`, `store::import_people_batch` / `store::rollback_import_batch` в `oxi-auth-pg` и команды `oxi-auth-server import-people` / `import-people rollback` / `finish-import`) для постепенной миграции любого существующего проекта без остановки сервиса.
+`oxi-auth` provides a general-purpose import interface for migrating any existing project in stages without service downtime. It includes `ImportStore` and `ImportAdapter` in `oxi-auth-core`, `store::import_people_batch` and `store::rollback_import_batch` in `oxi-auth-pg`, and the commands `oxi-auth-server import-people`, `import-people rollback` and `finish-import`.
 
-Канонический поток JSONL `v = 1` (`ImportLine`) — первый готовый адаптер (использован для переноса схем `1.x`). Проект со своей схемой может либо выгрузить записи в JSONL `v = 1`, либо реализовать трейт `ImportAdapter` поверх своих строк и вызывать `ImportStore` / `store::import_people_batch` напрямую в общей транзакции PostgreSQL.
-
----
-
-## 1. Подготовка перед запуском
-
-1. Примените миграции (`oxi-auth-server migrate`) и создайте организации, места, роли и версии документов согласий, на которые ссылается выгрузка.
-2. Задайте переменные окружения подключения и постоянную соль псевдонимов:
-   - `OXI_AUTH_DATABASE_URL` (роль tenant)
-   - `OXI_AUTH_IDENTITY_DATABASE_URL` (роль identity)
-   - `OXI_AUTH_PSEUDONYM_SALT_FILE` (файл соли длиной не менее 16 символов; не меняется между запусками переноса)
-3. Включите приём перенесённых хэшей паролей на сервере: `OXI_AUTH_IMPORTED_PASSWORDS=true`. Принимаются только хэши Argon2id v19 в пределах политики (`<= 64 MiB`, `<= 4` потока, `m * t <= 3 * 64 MiB`, дайджест `>= 16` байт); неподходящие хэши (`bcrypt`, plaintext, завышенные параметры) не сохраняются и отражаются в `left_out.password_not_accepted`.
+The canonical JSONL stream `v = 1` (`ImportLine`) is the first ready-to-use adapter. It was used to migrate `1.x` schemas. Projects with their own schema can export records as JSONL `v = 1` or implement the `ImportAdapter` trait for their own rows and call `ImportStore` or `store::import_people_batch` directly in a shared PostgreSQL transaction.
 
 ---
 
-## 2. Универсальный формат обмена (пример адаптера `v = 1` JSONL)
+## 1. Prepare for the import
 
-На вход `import-people` подаётся поток JSON Lines: по одной строке JSON на человека (максимум 1 МиБ на строку). Каждая строка описывает полное текущее состояние человека, а не дельту. Неизвестные или пропущенные обязательные поля отклоняются, чтобы сбой выгрузки не мог случайно удалить контакты или роли. Отчёт содержит только UUID, счётчики и постоянные коды причин — без имён, почты, телефонов и паролей.
+1. Apply the migrations (`oxi-auth-server migrate`) and create the organizations, places, roles and consent document versions referenced by the export.
+2. Set the database connection variables and a stable pseudonym salt.
+   - `OXI_AUTH_DATABASE_URL` selects the tenant role.
+   - `OXI_AUTH_IDENTITY_DATABASE_URL` selects the identity role.
+   - `OXI_AUTH_PSEUDONYM_SALT_FILE` points to a file containing a salt of at least 16 characters. Keep it unchanged across import runs.
+3. Enable imported password hashes on the server with `OXI_AUTH_IMPORTED_PASSWORDS=true`. Only Argon2id v19 hashes within policy are accepted (`<= 64 MiB`, `<= 4` threads, `m * t <= 3 * 64 MiB`, digest length `>= 16` bytes). Unsupported hashes and inputs (`bcrypt`, plaintext or excessive parameters) are discarded and reported in `left_out.password_not_accepted`.
 
-Пример строки активного пользователя (формат `1.x`, `v = 1`):
+---
+
+## 2. Common interchange format (JSONL adapter example for `v = 1`)
+
+`import-people` reads a JSON Lines stream with one JSON record per person and a maximum of 1 MiB per line. Each line describes the person's complete current state. Partial updates are unsupported. Unknown fields and missing required fields cause rejection to prevent an incomplete export from accidentally deleting contacts or roles. The report contains only UUIDs, counts and stable reason codes. It excludes names, email addresses, phone numbers and passwords.
+
+The following record represents an active user in the `1.x` format with `v = 1`.
 
 ```json
 {
@@ -61,60 +61,60 @@
 }
 ```
 
-Ключевые поля и состояния:
+The following fields and states determine how the importer handles a record.
 
-- `v`: версия формата (`1`).
-- `id`: стабильный UUID человека из старого проекта (сохраняется неизменным, чтобы внешние ключи проекта продолжали ссылаться на него).
+- `v` identifies the format version (`1`).
+- `id` is the person's stable UUID from the source project. It stays unchanged so the project's foreign keys continue to reference that person.
 - `state`:
   - `"active"`, `"blocked"`
-  - `{"leaving": {"asked_at": "...", "until": "..."}}`: ожидающее стирание с исходными датами (`until >= asked_at`).
-  - `{"merged": {"into": "<target_uuid>"}}`, `"erased"`: передаются только `v`, `id` и `state`, без ПД.
+  - `{"leaving": {"asked_at": "...", "until": "..."}}` marks a pending erasure with the original dates (`until >= asked_at`).
+  - For `{"merged": {"into": "<target_uuid>"}}` and `"erased"`, include only `v`, `id` and `state`. Omit all personal data.
 - `contacts`:
-  - `proved_at` с датой: подтверждённый адрес (`sign_in`).
-  - `proved_at: null`: неподтверждённый адрес (`awaits_proof`); при первом входе по верному паролю сервер отправляет код подтверждения и отвечает `403 address_proof_required`.
-  - `"use": "former"` (требует `proved_at`): прежний адрес объединённой записи, для входа не используется.
-- Принятый `password_hash` сохраняется с префиксом `imported:`. После подтверждения адреса сервер при следующей успешной проверке пароля заменяет хеш на собственный Argon2id. При этой замене версия пароля сохраняется.
-- `password_version` задаёт версию пароля в исходной системе. Если система не ведёт счётчик, поле можно опустить или передать `null`. При первой записи пароля сервер берёт указанную версию, но не меньше 1. Без номера первая версия равна 1.
+  - A date in `proved_at` identifies a verified address (`sign_in`).
+  - `proved_at: null` identifies an unverified address (`awaits_proof`). On the first sign-in with the correct password the server sends a verification code and responds with `403 address_proof_required`.
+  - `"use": "former"` requires `proved_at` and identifies a former address of a merged record. It cannot be used to sign in.
+- An accepted `password_hash` is stored with the prefix `imported:`. After address verification, the next successful password check replaces the hash with the server's own Argon2id hash. This replacement preserves the password version.
+- `password_version` specifies the password version in the source system. If the system has no counter, omit the field or pass `null`. When storing a password for the first time, the server uses the supplied version with a minimum of 1. Without a version number, the first version is 1.
 
-### Версия пароля при повторном импорте
+### Password versions on repeat imports
 
-При повторе сервер учитывает и хеш, и версию из выгрузки. Если оба значения остались прежними, повторная загрузка не меняет пароль и его версию. Если после последнего импорта пароль сменили в Oxi Auth, сервер сохраняет местный пароль и указывает `password` в списке `kept`.
+On repeat imports the server considers both the hash and the version in the export. If both remain unchanged, importing again leaves the password and its version untouched. If the password changed in Oxi Auth after the previous import, the server keeps the local password and lists `password` in `kept`.
 
-При записи изменённого хеша или новой версии того же пароля сервер увеличивает текущий номер на один. Если номер в выгрузке больше полученного числа, сервер берёт номер из выгрузки.
+When writing a changed hash or a new version of the same password, the server increments the current number by one. If the number in the export is higher than that result, the server uses the exported number.
 
-| Действие | Версия в выгрузке | Версия в Oxi Auth после операции |
+| Action | Version in the export | Version in Oxi Auth after the operation |
 | --- | --- | --- |
-| Впервые загрузили пароль | 7 | 7 |
-| Загрузили другой хеш с меньшим номером | 4 | 8 |
-| Повторили ту же выгрузку | 4 | 8 |
-| Изменили только номер в выгрузке | 12 | 12 |
-| После местной смены пароля до версии 13 снова запустили импорт | 15 | 13, в отчёте `kept` содержит `password` |
+| Import the password for the first time | 7 | 7 |
+| Import a different hash with a lower number | 4 | 8 |
+| Repeat the same export | 4 | 8 |
+| Change only the number in the export | 12 | 12 |
+| Change the password locally to version 13, then import again | 15 | 13, with `kept` containing `password` in the report |
 
-### Первый вход с неподтверждённой почтой и `SignInRules::staff_admin()`
+### First sign-in with an unverified email address and `SignInRules::staff_admin()`
 
-На стенде для первого входа понадобились **два письма**, для следующего с того же устройства **ещё одно**. В этом сценарии у человека один почтовый адрес с `proved_at: null` и перенесённый хеш Argon2id. TOTP и passkey не подключены. Второй шаг требует сама политика `staff_admin()`, даже если в членстве указано `requires_second_factor: false`.
+In the test environment the first sign-in required **two emails**. The next sign-in on the same device required **one more email**. The person has one email address with `proved_at: null` and an imported Argon2id hash. Neither TOTP nor a passkey is enrolled. The `staff_admin()` policy itself requires the second step even if the membership has `requires_second_factor: false`.
 
-Все запросы ниже используют `POST`. До успешного завершения MFA сервер не создаёт сессию, не выдаёт токен доступа и не устанавливает cookie.
+All requests below use `POST`. Until MFA completes successfully, the server creates no session, issues no access token and sets no cookie.
 
-1. Передайте прежний пароль в `/v1/auth/login`. Сервер отправит первое письмо и вернёт `403 address_proof_required` с `challenge_id`. Хеш остаётся прежним.
-2. Отправьте `challenge_id`, `purpose: address_validation` и `code` из первого письма в `/v1/auth/email-otp/verify`. Ответ `200` с `verified: true` подтверждает контакт. Адрес переходит из `awaits_proof` в `sign_in`, хеш ещё не меняется.
-3. Повторите `/v1/auth/login` с тем же паролем. Сервер заменит перенесённый хеш и вернёт `202`, `mfa_required: true`, `mfa_challenge_id` и единственный метод `email_code`. Второе письмо этот запрос не отправляет.
-4. Передайте `mfa_challenge_id` в `/v1/auth/mfa/email/start`. Сервер отправит второе письмо и вернёт `200` с отдельным `email_challenge_id`.
-5. Передайте оба идентификатора MFA и `email_code` из второго письма в `/v1/auth/mfa/complete`. Ответ `200` содержит токен доступа и устанавливает cookie сессии.
+1. Submit the existing password to `/v1/auth/login`. The server sends the first email and returns `403 address_proof_required` with a `challenge_id`. The hash remains unchanged.
+2. Send `challenge_id`, `purpose: address_validation` and the `code` from the first email to `/v1/auth/email-otp/verify`. A `200` response with `verified: true` confirms the contact. The address moves from `awaits_proof` to `sign_in`. The hash is still unchanged.
+3. Repeat `/v1/auth/login` with the same password. The server replaces the imported hash and returns `202` with `mfa_required: true`, `mfa_challenge_id` and a single method, `email_code`. This request does not send the second email.
+4. Submit `mfa_challenge_id` to `/v1/auth/mfa/email/start`. The server sends the second email and returns `200` with a separate `email_challenge_id`.
+5. Submit both MFA identifiers and the `email_code` from the second email to `/v1/auth/mfa/complete`. The `200` response contains an access token and sets the session cookie.
 
-При следующем входе начните с шага 3. Адрес уже подтверждён, хеш уже заменён. Даже с cookie устройства нужно запросить новый код MFA и завершить вход. Оба входа проверяет тест [`staff_admin_requires_separate_email_mfa_after_imported_address_proof`](../crates/oxi-auth-axum/tests/rooms/imported_passwords.rs).
+On the next sign-in, start at step 3. The address is already verified and the hash has already been replaced. Even with the device cookie, request a new MFA code and complete sign-in. The [`staff_admin_requires_separate_email_mfa_after_imported_address_proof`](../crates/oxi-auth-axum/tests/rooms/imported_passwords.rs) test covers both sign-ins.
 
 ---
 
-## 3. Пробный проход (`--dry-run`), структурированный отчёт и боевая запись
+## 3. Dry run (`--dry-run`), structured report and live import
 
-Перед реальной записью всегда запускайте пробный проход (`--dry-run`, также поддерживается псевдоним `--check`). Он выполняется строго в read-only транзакциях PostgreSQL, **не записывает ни одной строки ни в одну таблицу БД**, проверяет входной JSONL, конфликты контактов и UUID, уже перенесённые записи и политики паролей:
+Always run a preview before writing data (`--dry-run`, also available as `--check`). It runs exclusively in read-only PostgreSQL transactions and **writes no rows to any database table**. It checks the input JSONL, contact and UUID conflicts, previously imported records and password policies.
 
 ```bash
 oxi-auth-server import-people --dry-run < export.jsonl
 ```
 
-Последняя строка stdout содержит структурированный JSON-отчёт без ПД:
+The last line of stdout contains a structured JSON report without personal data.
 
 ```json
 {
@@ -138,39 +138,39 @@ oxi-auth-server import-people --dry-run < export.jsonl
 }
 ```
 
-Ключевые поля отчёта:
+The report includes the following fields.
 
-- `batch_id`: `null` при `--dry-run`, UUID новой партии при боевой записи (сохраняется в `imported_person.batch_id`).
-- `dry_run` / `written`: режим прогона (`true`/`false`).
-- `would_create` / `would_update` и `created` / `updated`: плановые и фактически записанные изменения (при `--dry-run` значения `created` и `updated` всегда `0`).
-- `already_imported` (`unchanged`): уже перенесённые записи без изменений.
-- `skipped` = `conflicts + errors`: число отклонённых записей (разложено на конфликты данных и ошибки формата/ссылок, с полной расшифровкой в `refused`).
-- `kept`: части записи, изменённые у нас после прошлого переноса и сохранённые без перезаписи.
-- `left_out`: отброшенные некритичные поля (например `password_not_accepted`, некорректный контакт).
-- `sign_in`: распределение способов входа после переноса (`password`, `code_only`, `password_and_proof`, `needs_help`, `no_membership`, `blocked`, `merged`, `erased`).
+- `batch_id` is `null` for `--dry-run` and the UUID of the new batch for a live import (stored in `imported_person.batch_id`).
+- `dry_run` and `written` identify the run mode (`true`/`false`).
+- `would_create` and `would_update` count planned changes. `created` and `updated` count actual changes. With `--dry-run`, both `created` and `updated` are always `0`.
+- `already_imported` (`unchanged`) counts previously imported records that have not changed.
+- `skipped` = `conflicts + errors` counts rejected records, split into data conflicts and format or reference errors. See `refused` for the full breakdown.
+- `kept` lists parts of a record modified locally since the previous import and preserved without overwriting.
+- `left_out` lists noncritical fields that the importer discarded, such as `password_not_accepted` or an invalid contact.
+- `sign_in` breaks down sign-in options after import (`password`, `code_only`, `password_and_proof`, `needs_help`, `no_membership`, `blocked`, `merged`, `erased`).
 
-Боевая запись с порцией по умолчанию (`DEFAULT_PORTION = 200`):
+Run the live import with the default batch portion size (`DEFAULT_PORTION = 200`).
 
 ```bash
 oxi-auth-server import-people < export.jsonl
 ```
 
-Сохраните возвращённый `batch_id` — по нему можно безопасно откатить эту партию до того, как пользователи начали входить.
+Save the returned `batch_id` so you can safely roll back this batch before users start signing in.
 
 ---
 
-## 4. Безопасная fail-closed отмена партии (`import-people rollback`)
+## 4. Fail-closed batch rollback (`import-people rollback`)
 
-Если в выгруженной партии обнаружилась ошибка, её можно откатить по `batch_id`. Сначала проверьте состав отката через `--dry-run`:
+If an exported batch contains an error, you can roll it back by `batch_id`. First preview the rollback with `--dry-run`.
 
 ```bash
 oxi-auth-server import-people rollback --batch-id <batch_uuid> --dry-run
 ```
 
-Отмена работает строго по принципу **fail-closed**:
+Rollback is strictly **fail-closed**.
 
-- Человек из партии считается пригодным к откату только если он **ни разу не входил** (`first_signed_in_at IS NULL`), не имеет ни одной сессии (`session`, `exchanged_session`), не менял `security_epoch`, профиль, пароль или контакты, не подключал 2FA/OAuth/PIN, не участвовал в слияниях (`person_merge`), стираниях (`erasure_request`), приглашениях/делегированиях/ключах, не обновлялся более поздней партией (`last_batch_id == batch_id`) и не является последним постоянным владельцем организации.
-- По умолчанию (без `--skip-active`): если хотя бы один человек партии уже вошёл или изменился, команда **не изменяет ни одной строки в БД**, возвращает ненулевой код выхода и печатает JSON-отчёт с `"aborted": true` и точным списком `skipped_active` (UUID и коды причин):
+- A person in the batch is eligible only if they **have never signed in** (`first_signed_in_at IS NULL`), have no sessions (`session`, `exchanged_session`), have had no changes to `security_epoch`, their profile, password or contacts, have not set up 2FA, OAuth or a PIN, and have not taken part in merges (`person_merge`), erasures (`erasure_request`), invitations, delegations or key operations. No later batch may have updated the record (`last_batch_id == batch_id`). The person must not be the organization's last permanent owner.
+- By default, without `--skip-active`, if even one person in the batch has signed in or changed, the command **changes no rows in the database**, exits with a nonzero status and prints a JSON report with `"aborted": true` and the exact `skipped_active` list of UUIDs and reason codes.
 
 ```json
 {
@@ -187,49 +187,49 @@ oxi-auth-server import-people rollback --batch-id <batch_uuid> --dry-run
 }
 ```
 
-- Чтобы оставить уже вошедших/изменившихся людей нетронутыми и откатить только чистые записи партии, передайте `--skip-active`:
+- Pass `--skip-active` to leave people who have signed in or changed untouched and roll back only the untouched records in the batch.
 
 ```bash
 oxi-auth-server import-people rollback --batch-id <batch_uuid> --skip-active
 ```
 
-Для каждой пригодной записи в одной транзакции удаляются `contact`, `password_credential`, `consent_dossier`, одноразовые записи, `role_assignment`, `membership`, `imported_person` и `person`. Адреса и UUID освобождаются, поэтому исправленную выгрузку можно загрузить повторно с теми же UUID. Неизменяемый журнал `audit_log` не удаляется.
+For each eligible record, one transaction deletes `contact`, `password_credential`, `consent_dossier`, one-time records, `role_assignment`, `membership`, `imported_person` and `person`. This frees addresses and UUIDs so the corrected export can be imported again with the same UUIDs. The immutable `audit_log` is retained.
 
 ---
 
-## 5. Замеренные характеристики на 200 000 человек
+## 5. Measurements for 200,000 people
 
-Показатели измерены на реальной PostgreSQL 19 (`database_tests::import_scale`):
+The following measurements come from a real PostgreSQL 19 instance (`database_tests::import_scale`).
 
-| Показатель | Значение |
+| Metric | Value |
 |---|---|
-| Полная загрузка 200 000 человек | ~2 мин 25 с (~1 382 чел/с, линейно от 50k до 200k) |
-| Память процесса импорта (RSS) | ~23 МиБ в потоке (пик 30.6 МиБ) |
-| Объём базы PostgreSQL 19 | ~475 МиБ (tablespace ~497 МиБ) |
-| Временная таблица `imported_person` | ~145 МиБ (полностью очищается в `finish-import`) |
-| Ожидание очереди прав `tx.change_rights()` при `DEFAULT_PORTION = 200` | до 488 мс (транзакция обновления до 559 мс в худшем случае) |
+| Full import of 200,000 people | ~2 min 25 s (~1,382 people/s, linear from 50,000 to 200,000) |
+| Import process memory (RSS) | ~23 MiB while streaming (peak 30.6 MiB) |
+| PostgreSQL 19 database size | ~475 MiB (tablespace ~497 MiB) |
+| Temporary `imported_person` table | ~145 MiB (fully cleared by `finish-import`) |
+| Wait for the rights queue in `tx.change_rights()` with `DEFAULT_PORTION = 200` | Up to 488 ms (update transaction up to 559 ms in the worst case) |
 
 ---
 
-## 6. Повторы, переезд адресов, статус `leaving` и обмен старых сессий
+## 6. Retries, moving addresses, `leaving` status and legacy session exchange
 
-- **Повторы и обрыв посередине:** команду `import-people` можно повторять с тем же файлом сколько угодно раз. Уже перенесённые записи без изменений попадают в `already_imported`; локальные правки пользователя сохраняются (`kept`).
-- **Переезд адреса между записями:** если адрес перешёл от A к B и строка B стоит раньше A, команда автоматически перепроверяет отложенные записи в конце прогона.
-- **Ожидающее стирание (`leaving`):** создаёт реальный запрос `erasure_request` (`stage = 'waiting'`) пакетно через `import_waiting_erasures`, закрывает сессии и блокирует обмен старых токенов. Если пользователь отменил стирание у нас (`give_back`), повторный импорт не возвращает его в `leaving`.
-- **Обмен и мост старых сессий (`exchanged_session`):** через порт `OlderSessionVerifier` доступны `POST /v1/auth/sessions/exchange` (под защитой multi-site `Host` middleware) и библиотечные вызовы `open_bridge_session`, `check_bridge_session`, `renew_bridge_session`, `close_bridge_session`. Обмен всегда запрещён при требовании 2FA, смене `security_epoch`, статусе `leaving`/`erased` и после `finish-import`.
+- **Retries and interrupted runs.** You can repeat `import-people` with the same file as often as needed. Unchanged records already imported are counted in `already_imported`. Local user changes are preserved (`kept`).
+- **Moving an address between records.** If an address moved from A to B and row B precedes A, the command automatically rechecks deferred records at the end of the run.
+- **Pending erasure (`leaving`).** The importer creates an actual `erasure_request` request (`stage = 'waiting'`) in a batch through `import_waiting_erasures`, closes sessions and blocks exchange of legacy tokens. If the user cancelled erasure locally (`give_back`), a subsequent import never puts them back into `leaving`.
+- **Legacy session exchange and bridge (`exchanged_session`).** The `OlderSessionVerifier` port supports `POST /v1/auth/sessions/exchange`, protected by the multi-site `Host` middleware, and the library calls `open_bridge_session`, `check_bridge_session`, `renew_bridge_session` and `close_bridge_session`. Exchange is always forbidden when 2FA is required, after a change to `security_epoch`, in the `leaving` or `erased` state, and after `finish-import`.
 
 ---
 
-Повторить обмен можно в течение пяти минут до первого обновления сеанса. Должны совпасть сайт, место, `client_id`, тип клиента (`browser` или `app`) и привязки к BFF и DPoP. При обязательном DPoP нужен заголовок `DPoP`. Для повтора клиент создаёт новое доказательство тем же ключом.
+An exchange can be retried within five minutes before the first session refresh. The site, place, `client_id`, client type (`browser` or `app`), and BFF and DPoP bindings must match. If DPoP is mandatory, include the `DPoP` header. The client creates a new proof with the same key for each retry.
 
-Мост повторно открывает только сеанс приложения с теми же сайтом, местом и `client_id` без привязок к BFF и DPoP. При несовпадении и обмен, и мост отказывают, сохраняя исходный сеанс.
+The bridge reopens only an app session with the same site, place and `client_id` and no BFF or DPoP binding. On a mismatch, both exchange and bridge refuse the request and preserve the original session.
 
-## 7. Завершение переноса (`finish-import`)
+## 7. Finish the import (`finish-import`)
 
-После остановки старой системы выполните один раз:
+After shutting down the old system, run the following command once.
 
 ```bash
 oxi-auth-server finish-import
 ```
 
-Команда очищает таблицы `imported_person` и `exchanged_session` и печатает JSON `{ "forgotten": N, "imported_passwords_left": M }`. Если `imported_passwords_left > 0`, команда завершается с ненулевым кодом выхода как напоминание держать `OXI_AUTH_IMPORTED_PASSWORDS=true` до замены оставшихся хэшей.
+The command clears `imported_person` and `exchanged_session` and prints the JSON object `{ "forgotten": N, "imported_passwords_left": M }`. If `imported_passwords_left > 0`, the command exits with a nonzero status to remind you to keep `OXI_AUTH_IMPORTED_PASSWORDS=true` enabled until the remaining hashes have been replaced.
