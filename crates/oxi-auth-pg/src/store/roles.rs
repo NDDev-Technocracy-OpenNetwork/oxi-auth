@@ -316,7 +316,10 @@ pub async fn require(
     answer
 }
 
-/// Check that `place` belongs to this organization for Operator, inside a transaction.
+/// Check that the Operator key is live and `place` belongs to this organization.
+///
+/// Call before locking rows. A change of rights or Operator keys waits until the project's
+/// transaction ends. Expiry is checked at the time of the call.
 ///
 /// Suspended places and confirmations do not stop Operator, and nothing goes to the client's audit
 /// log. Returns [`Source::Operator`], which `record_audit_entry` refuses to persist.
@@ -327,6 +330,11 @@ pub async fn require_operator(
 ) -> AuthResult<Source> {
     let organization = tx.tenant_id();
     tx.rely_on_rights().await?;
+    tx.rely_on_operator_keys().await?;
+    let now = tx.clock().await?;
+    if !tx.operator_key_is_live(key_id, now).await? {
+        return Err(AuthError::KeyRefused);
+    }
     let ids: Option<Vec<Uuid>> =
         sqlx::query_scalar("SELECT path FROM place WHERE tenant_id = $1 AND id = $2")
             .bind(organization)

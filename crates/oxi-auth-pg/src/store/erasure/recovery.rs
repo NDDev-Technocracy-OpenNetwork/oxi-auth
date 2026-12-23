@@ -176,6 +176,8 @@ pub async fn close_all_access_for_recovery(
     recovery_id: Uuid,
     now: DateTime<Utc>,
 ) -> AuthResult<Recovery> {
+    // Recovery revokes Operator keys too. Enter their queue before locking any rows.
+    tx.change_operator_keys().await?;
     let (mut recovery, stop) = load_recovery_for_update(tx, recovery_id).await?;
     if let Some(stop) = stop {
         return Err(AuthError::ErasureStopped(stop));

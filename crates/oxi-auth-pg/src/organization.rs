@@ -30,6 +30,10 @@ impl Queue {
         format!("oxi-auth.organization.{}.{organization}", self.schema)
     }
 
+    fn operator_keys(&self) -> String {
+        format!("oxi-auth.operator-keys.{}", self.schema)
+    }
+
     /// The line of the imports. It comes before every organization, and it never changes either.
     pub(crate) fn of_imports(&self) -> String {
         format!("oxi-auth.import.{}", self.schema)
@@ -54,6 +58,12 @@ impl AuthTx<'_, Tenant> {
     /// A change of rights waits until the transaction ends, so keep it short.
     pub async fn rely_on_rights(&mut self) -> AuthResult<()> {
         let names = vec![self.queue.name(self.tenant_id())];
+        enter(self, "pg_advisory_xact_lock_shared", names).await
+    }
+
+    /// Enter after the organization queue and before locking any rows.
+    pub(crate) async fn rely_on_operator_keys(&mut self) -> AuthResult<()> {
+        let names = vec![self.queue.operator_keys()];
         enter(self, "pg_advisory_xact_lock_shared", names).await
     }
 }
@@ -84,7 +94,7 @@ impl AuthTx<'_, Identity> {
 impl AuthTx<'_, Identity> {
     /// Be alone among those who change keys of Operator. They belong to no organization.
     pub(crate) async fn change_operator_keys(&mut self) -> AuthResult<()> {
-        let names = vec![format!("oxi-auth.operator-keys.{}", self.queue.schema)];
+        let names = vec![self.queue.operator_keys()];
         enter(self, "pg_advisory_xact_lock", names).await
     }
 }
