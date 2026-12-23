@@ -180,7 +180,13 @@ fn unix_http(
     payload: &str,
 ) -> (StatusCode, Value) {
     let mut stream = StdUnixStream::connect(socket).unwrap();
-    write!(stream, "{method} {path} HTTP/1.0\r\nHost: door\r\n").unwrap();
+    write!(stream, "{method} {path} HTTP/1.0\r\n").unwrap();
+    if !headers
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("host"))
+    {
+        write!(stream, "Host: door\r\n").unwrap();
+    }
     if !payload.is_empty() {
         write!(
             stream,

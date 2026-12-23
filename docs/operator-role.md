@@ -33,6 +33,17 @@ Operator access is disabled by default. To enable the local listener, set `--ope
 
 With a socket configured, the door is shut while no key of Operator works. The first key opens it within five seconds, without a restart. Two weeks before the last key ends, and then once a day, the technical journal says `operator_key_ends_soon`. If nobody issues another one, the door shuts with `operator_door_shut_by_term`.
 
+## Verify the access boundary
+
+The socket identifies the local transport. It cannot identify a remote network or the human at the SSH client. Restrict SSH to approved operators from the private management network, verify the server host key and keep the operator key in the project's private credential store. Keep a record of operator identity and actions in the management system. Never publish the socket through a web proxy or trust a caller-supplied header as proof of origin.
+
+For an embedded site, extract `AuthPrincipal` and `CurrentSite`. Resolve the place with `site.known()?.place_for(caller.tenant_id())?` before calling `require_access`. The host must select the place on every request. A route that requires `InteractiveUserExtractor` remains a human-only route.
+
+1. In an isolated installation, create a short-lived test key. Over the local socket, `GET /v1/auth/keys/current` must return `caller = operator`. For a site request send the actual `Host` and the organization's `X-Tenant-Id`.
+2. Check each configured host against its expected place. An unknown host, another organization's identifier or an absent key must be refused.
+3. Use only a disposable key for the negative test on the ordinary listener. Expect 401 and `operator_key_outside`. Never send a production key to this listener.
+4. Revoke the test key. Its next request must fail even while another active key keeps the socket open. Check that the organization journal records issuance, replacement and revocation without the secret.
+
 ## Keys
 
 Only this command on the server issues, replaces, and revokes them. No route does.

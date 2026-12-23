@@ -305,6 +305,10 @@ async fn key_of_operator_at_the_ordinary_address_raises_an_alarm() {
     let text = issued.key.text.expose_secret();
     let app = axum::Router::new()
         .route("/", axum::routing::get(async |_: KeyCaller| ()))
+        // Model the network listener even if this test is the first request in the process.
+        .layer(axum::Extension(axum::extract::ConnectInfo(
+            std::net::SocketAddr::from(([192, 0, 2, 74], 443)),
+        )))
         .with_state(Arc::clone(&env.state));
     let journal = Journal::default();
     let _listening = listen(&journal);
