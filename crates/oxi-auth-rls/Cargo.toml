@@ -1,0 +1,30 @@
+[package]
+name = "oxi-auth-rls"
+description = "Database-enforced PostgreSQL 19 multi-tenant RLS transaction guards"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+categories = ["database", "authentication"]
+keywords = ["postgres", "rls", "multi-tenant", "sqlx", "security"]
+
+[lints]
+workspace = true
+
+[features]
+default = []
+testing = []
+
+[dependencies]
+chrono.workspace = true
+serde.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }

@@ -1,0 +1,6 @@
+pg_version = "19.0"
+# sqlx runs every migration in a transaction.
+assume_in_transaction = true
+# Every statement of a migration already waits at most `lock_timeout` for its locks, and how long it
+# may then run depends on the size of the table.
+excluded_rules = ["require-statement-timeout"]

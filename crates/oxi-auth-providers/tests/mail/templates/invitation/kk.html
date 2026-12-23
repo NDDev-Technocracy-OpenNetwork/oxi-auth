@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="kk">
+<body>
+<p>Сәлеметсіз бе{% if person_name %}, {{ person_name }}{% endif %}!</p>
+<p>{% if inviter_name %}{{ inviter_name }} сізді «{{ sender_name }}» қызметіне қосылуға шақырды{% else %}Сіз «{{ sender_name }}» қызметіне қосылуға шақырылдыңыз{% endif %}.</p>
+<p><a href="{{ link }}">{{ link }}</a></p>
+<p>Сілтеме {{ days }} күн жарамды.</p>
+</body>
+</html>

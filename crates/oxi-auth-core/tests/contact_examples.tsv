@@ -1,0 +1,166 @@
+# Known spellings and the lookup key each one must give. A library update that moves a key fails
+# here: do not edit the key, stored keys would have to be recounted. The display is only a look.
+#
+# kind	default country	input (Rust escapes)	key, or ! and the reason	display (phones)
+#
+# Phone sources for these examples and the related Rust tests:
+# rlibphonenumber 2.2.21, PhoneNumberDesc.example_number in src/generated/metadata/metadata.bin
+# (KZ and RU mobile, RU fixed line and toll-free, KG mobile, VA fixed line).
+# The other RU mobile and the KZ fixed line come from benches/matcher_bench.rs and
+# benches/format_bench.rs in the same crate. These are public examples, not reserved lines.
+# DE uses a Berlin number from the Bundesnetzagentur list of drama numbers.
+# US uses the fictional range at https://nanpa.com/numbering/555-line-numbers.
+#
+# --- national and international spellings
+phone	KZ	+7 771 000 99 98	+77710009998	+7 771 000 9998
+phone	KZ	8 (771) 000-99-98	+77710009998	+7 771 000 9998
+phone	KZ	7710009998	+77710009998	+7 771 000 9998
+phone	KZ	+7\u{a0}771\u{202f}000\u{2011}99\u{2011}98	+77710009998	+7 771 000 9998
+phone	KZ	+７ ７７１ ０００ ９９ ９８	+77710009998	+7 771 000 9998
+phone	KZ	8 912 345 67 89	+79123456789	+7 912 345-67-89
+phone	KZ	8 800 123 45 67	+78001234567	+7 800 123-45-67
+phone	KZ	+7771ABCDEFG	!phone_letters
+# A plus before the trunk prefix selects a non-geographic code. Drop the last digit of its mobile example.
+phone	KZ	+87030123456	!phone_too_short
+phone	KZ	+7 771 000 99 98 доб. 5	!phone_letters
+phone	KZ	+7 771 000 99 98#5	!phone_extension
+phone	KZ	++77710009998	!phone_character
+phone	KZ	+7 771 000 99 9	!phone_too_short
+phone	KZ	8~10 7 771 000 99 98	+77710009998	+7 771 000 9998
+# --- the same numbers with Russia as the default country
+phone	RU	7710009998	+77710009998	+7 771 000 9998
+phone	RU	8 771 000 99 98	+77710009998	+7 771 000 9998
+phone	RU	8 912 345 67 89	+79123456789	+7 912 345-67-89
+phone	RU	9123456789	+79123456789	+7 912 345-67-89
+phone	KZ	9123456789	+79123456789	+7 912 345-67-89
+phone	RU	8 800 123 45 67	+78001234567	+7 800 123-45-67
+# --- 00 is not the exit code of Kazakhstan or Russia, it is in Germany
+phone	KZ	00 7 771 000 99 98	!phone_wrong_length
+phone	RU	00 7 771 000 99 98	!phone_wrong_length
+phone	KZ	007 771 000 99 98	!phone_wrong_length
+phone	DE	00 7 771 000 99 98	+77710009998	+7 771 000 9998
+phone	KZ	810 7 771 000 99 98	+77710009998	+7 771 000 9998
+phone	KZ	810 996 700 123 456	+996700123456	+996 700 123 456
+# --- +7 (8xx), +7 followed by the trunk 8, no plus
+phone	KZ	+7 (301) 123-45-67	+73011234567	+7 301 123-45-67
+phone	KZ	+7 (800) 123-45-67	+78001234567	+7 800 123-45-67
+phone	KZ	+7 8 771 000 99 98	+77710009998	+7 771 000 9998
+phone	KZ	+7 (8771) 000-99-98	+77710009998	+7 771 000 9998
+phone	RU	+7 8 912 345 67 89	+79123456789	+7 912 345-67-89
+phone	KZ	77710009998	+77710009998	+7 771 000 9998
+phone	KZ	79123456789	+79123456789	+7 912 345-67-89
+phone	KZ	79001234567	+79001234567	+7 900 123-45-67
+phone	US	79123456789	!phone_too_long
+phone	RU	79123456789	+79123456789	+7 912 345-67-89
+phone	KZ	8 727 250 12 34	+77272501234	+7 7272 50 12 34
+# --- drop the last digit of each KZ international number and read the rest as national
+phone	KZ	7771000999	+77771000999	+7 777 100 0999
+phone	KZ	7727250123	!phone_not_assigned
+# --- other countries
+phone	KZ	+996 700 123 456	+996700123456	+996 700 123 456
+phone	KZ	+49 30 23125000	+493023125000	+49 30 23125000
+phone	KZ	+39 06 698 12345	+390669812345	+39 06 6981 2345
+phone	US	(202) 555-0100	+12025550100	+1 202-555-0100
+# --- what a clipboard adds
+phone	KZ	\u{202a}+7 771 000 99 98\u{202c}	+77710009998	+7 771 000 9998
+phone	KZ	\u{feff}+7\u{2060}771\u{200b}000\u{ad}99\u{2013}98	+77710009998	+7 771 000 9998
+phone	KZ	\u{a0}+7\t771\u{2009}000\u{2212}99\u{2014}98 	!control_character
+phone	KZ	tel:+7-771-000-99-98	+77710009998	+7 771 000 9998
+phone	KZ	TEL:87710009998	+77710009998	+7 771 000 9998
+phone	KZ	(+7) 771.000.99.98	+77710009998	+7 771 000 9998
+# --- refused
+phone	KZ		!empty
+phone	KZ	+	!phone_too_short
+phone	KZ	-	!phone_too_short
+phone	KZ	112	!phone_too_short
+phone	KZ	1414	!phone_too_short
+phone	KZ	250000	!phone_too_short
+phone	KZ	+7 771 000 99 988	!phone_wrong_length
+phone	KZ	+7 000 000 00 00	!phone_not_assigned
+phone	KZ	+7 123 000 00 00	!phone_not_assigned
+phone	KZ	+999 771 000 99 98	!phone_country_code
+phone	KZ	8 771 000 99 98, 8 912 345 67 89	!phone_extension
+phone	KZ	87710009998/89123456789	!phone_character
+phone	KZ	87710009998 89123456789	!phone_too_long
+phone	KZ	87710009998;ext=5	!phone_extension
+phone	KZ	87710009998x5	!phone_letters
+phone	KZ	8771000999O	!phone_letters
+phone	KZ	8 771+000 99 98	!phone_character
+phone	KZ	*100#	!phone_extension
+phone	KZ	+7٧٧١٠٠٠٩٩٩٨	!phone_character
+phone	KZ	+7771000999⁷	!phone_character
+phone	KZ	8771000\n9998	!control_character
+phone	KZ	ivan@example.org	!phone_letters
+#
+# --- emails from the review
+email	-	Test.Record@Mailbox.TEST	test.record@mailbox.test
+email	-	ИВАН@ПОЧТА.РФ.EXAMPLE	!email_name_not_latin
+email	-	ivan@почта.рф.example	ivan@xn--80a1acny.xn--p1ai.example
+email	-	ivan@xn--80a1acny.xn--p1ai.example	ivan@xn--80a1acny.xn--p1ai.example
+email	-	айгүл@кітап.қаз.example	!email_name_not_latin
+email	-	ivаn@example.org	!email_name_not_latin
+email	-	ivan@раураl.test	ivan@xn--l-7sba6dbr.test
+email	-	ivan+tag@example.org	ivan+tag@example.org
+email	-	"iv an"@example.org	!email_name_quoted
+email	-	ivan@[127.0.0.1]	!email_domain_invalid
+email	-	ivan@localhost	!email_domain_invalid
+email	-	a@b@c.test	!email_name_invalid
+email	-	ivan@example.org\r\nBcc: x@copy.test	!control_character
+email	-	ivan\u{200b}@example.org	!email_name_invalid
+email	-	ivan@exam\u{ad}ple.org	ivan@example.org
+email	-	ＩＶＡＮ@example.org	!email_name_not_latin
+email	-	İvan@example.org	!email_name_not_latin
+email	-	Ivan <ivan@example.org>	!email_name_invalid
+email	-	o'neil_1-2@example.org	o'neil_1-2@example.org
+email	-	ә.қ.123@example.org	!email_name_not_latin
+email	-	ivan2024абв@example.org	!email_name_not_latin
+email	-	ivan@сора.test	ivan@xn--80a1agc.test
+# --- one mailbox, one key
+email	-	 IVAN@EXAMPLE.ORG 	ivan@example.org
+email	-	ivan@ПОЧТА.РФ.EXAMPLE	ivan@xn--80a1acny.xn--p1ai.example
+email	-	IVAN@XN--80A1ACNY.XN--P1AI.EXAMPLE	ivan@xn--80a1acny.xn--p1ai.example
+email	-	ivan@почта。рф.example	ivan@xn--80a1acny.xn--p1ai.example
+email	-	ivan@и\u{306}од.рф.example	ivan@xn--d1ajp.xn--p1ai.example
+email	-	ivan@йод.рф.example	ivan@xn--d1ajp.xn--p1ai.example
+email	-	u.n.i.t@inbox.test	u.n.i.t@inbox.test
+email	-	Unit+Tag@Inbox.test	unit+tag@inbox.test
+# --- letters whose lower case is disputed: domains keep them apart as DNS does
+email	-	ivan@straße.test	ivan@xn--strae-oqa.test
+email	-	ivan@STRASSE.test	ivan@strasse.test
+email	-	ivan@νικος.test	ivan@xn--uxachkp.test
+email	-	ivan@ΝΙΚΟΣ.test	ivan@xn--uxachku.test
+email	-	ışık@example.org	!email_name_not_latin
+email	-	straße@example.org	!email_name_not_latin
+email	-	ΝΙΚΟΣ@example.org	!email_name_not_latin
+# --- one mailbox written with quotes would be a second key
+email	-	"ivan"@example.org	!email_name_quoted
+email	-	"iv@an"@example.org	!email_name_quoted
+email	-	iv"an@example.org	!email_name_invalid
+# --- refused
+email	-		!empty
+email	-	   	!empty
+email	-	ivan	!email_missing_at
+email	-	ivan＠example.org	!email_missing_at
+email	-	ivan＠evil.org@example.org	!email_name_invalid
+email	-	@example.org	!email_name_invalid
+email	-	ivan@	!email_domain_invalid
+email	-	.ivan@example.org	!email_name_invalid
+email	-	ivan.@example.org	!email_name_invalid
+email	-	iv..an@example.org	!email_name_invalid
+email	-	iv an@example.org	!email_name_invalid
+email	-	ivan(work)@example.org	!email_name_invalid
+email	-	ivan,petr@example.org	!email_name_invalid
+email	-	ivan\u{202e}@example.org	!email_name_invalid
+email	-	🙂@example.org	!email_name_invalid
+email	-	ivan@example.org.	!email_domain_invalid
+email	-	ivan@example..org	!email_domain_invalid
+email	-	ivan@-example.org	!email_domain_invalid
+email	-	ivan@ex_ample.org	!email_domain_invalid
+email	-	ivan@exam ple.org	!email_domain_invalid
+email	-	ivan@exam\u{202e}ple.org	!email_domain_invalid
+email	-	ivan@xn--a.org	!email_domain_invalid
+email	-	ivan@1.2.3.4	!email_domain_invalid
+email	-	ivan@example.123	!email_domain_invalid
+email	-	mailto:ivan@example.org	!email_name_invalid
+email	-	ivan@example.org,petr@example.org	!email_name_invalid
+email	-	ivan@example.org\0	!control_character

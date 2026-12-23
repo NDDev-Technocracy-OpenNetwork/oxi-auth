@@ -1,0 +1,9 @@
+Hello{% if person_name %}, {{ person_name }}{% endif %}!
+
+Your sign-in code:
+
+{{ code }}
+
+The code is valid for {{ minutes }} minute{% if minutes != 1 %}s{% endif %}. Never share the code with anybody.
+
+If you did not ask for this code, ignore this email.

@@ -1,0 +1,56 @@
+[package]
+name = "oxi-auth-providers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Pooled async external identity, WebAuthn Level 3 Passkey, OAuth 2.1/OIDC, Telegram, templated mail over SMTP or Resend, local breached-password file, and bounded Tokio Argon2id adapters for oxi-auth"
+categories = ["authentication", "email"]
+keywords = ["oauth", "oidc", "webauthn", "argon2", "smtp"]
+# Keep `tests/mail/templates/` because `src/mail/starter.rs` embeds starter templates at compile time.
+exclude = [
+    "testdata/",
+    "tests/*.rs",
+    "tests/data/",
+    "tests/fakes/",
+    "tests/mail/*.rs",
+]
+
+[lints]
+workspace = true
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+jiff.workspace = true
+jsonwebtoken.workspace = true
+lettre.workspace = true
+minijinja.workspace = true
+oxi-auth-core.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_path_to_error.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+webauthn-rs.workspace = true
+webpki-roots.workspace = true
+xorf.workspace = true
+
+[dev-dependencies]
+aws-lc-rs.workspace = true
+p256.workspace = true
+rand.workspace = true
+rcgen.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+wiremock.workspace = true

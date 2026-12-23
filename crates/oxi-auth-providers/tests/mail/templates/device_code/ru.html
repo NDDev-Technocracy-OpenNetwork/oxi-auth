@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="ru">
+<body>
+<p>Здравствуйте{% if person_name %}, {{ person_name }}{% endif %}!</p>
+<p>Код для подтверждения нового устройства:</p>
+<p><strong>{{ code }}</strong></p>
+<p>Код действует {{ minutes }} {% if minutes % 10 == 1 and minutes % 100 != 11 %}минуту{% elif minutes % 10 in [2, 3, 4] and minutes % 100 not in [12, 13, 14] %}минуты{% else %}минут{% endif %}. Никому не сообщайте код.</p>
+<p>Если вы не просили код, не обращайте внимания на письмо.</p>
+</body>
+</html>

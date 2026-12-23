@@ -1,0 +1,24 @@
+[package]
+name = "oxi-auth-valkey"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Attempt counts on Valkey 9.2 with PostgreSQL as the fallback for oxi-auth"
+categories = ["authentication", "caching"]
+keywords = ["authentication", "valkey", "redis", "rate-limiting"]
+exclude = ["tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+oxi-auth-core.workspace = true
+redis.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+uuid.workspace = true

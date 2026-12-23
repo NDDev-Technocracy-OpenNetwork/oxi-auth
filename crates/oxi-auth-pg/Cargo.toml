@@ -1,0 +1,31 @@
+[package]
+name = "oxi-auth-pg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "PostgreSQL 19 store, row isolation, and migrations for oxi-auth (sqlx 0.9.1 with aws-lc-rs TLS)"
+categories = ["authentication", "database"]
+keywords = ["authentication", "postgres", "rls", "sqlx", "multi-tenant"]
+exclude = ["tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+oxi-auth-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+sqlx-core.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+oxi-auth-rls.workspace = true
+rand.workspace = true
+tokio = { workspace = true, features = ["io-util"] }

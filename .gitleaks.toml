@@ -1,0 +1,42 @@
+# A folder scan of gitleaks skips every path of a list without `targetRules`, whatever `condition` says.
+# So a list for some lines of a file names its rules, and any other secret in that file is still found.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Refresh token test vectors made with keys that exist only in tests."
+paths = [
+    '''^crates/oxi-auth-core/tests/vectors/refresh_token_v1\.json$''',
+]
+
+[[allowlists]]
+description = "Synthetic P-256 test key verifying no secret reaches log messages."
+targetRules = ["private-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^apps/oxi-auth-server/src/main\.rs$''']
+regexes = ['''const APPLE_KEY: &str =''']
+
+[[allowlists]]
+description = "Sentinel words verified never to appear in error messages."
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^crates/oxi-auth-core/src/dto/second_factor\.rs$''']
+regexes = ['''_sentinel_secret_id_''']
+
+[[allowlists]]
+description = "Synthetic sentinel PEM header used in reload redaction tests."
+targetRules = ["private-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^apps/oxi-auth-server/tests/shutdown_sighup\.rs$''']
+regexes = ['''const SENTINEL_PEM: &str =''']
+
+[[allowlists]]
+description = "Synthetic test key made of 0x22 bytes and unsigned stub JWT in provider tests."
+targetRules = ["private-key", "generic-api-key"]
+condition = "AND"
+regexTarget = "line"
+paths = ['''^crates/oxi-auth-providers/tests/deep_audit\.rs$''']
+regexes = ['''const TEST_APPLE_P8: &str =''', '''let stub_id_token =''']

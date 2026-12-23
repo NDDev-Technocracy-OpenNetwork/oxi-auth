@@ -1,0 +1,7 @@
+Hello{% if person_name %}, {{ person_name }}{% endif %}!
+
+{% if inviter_name %}{{ inviter_name }} invites you{% else %}You are invited{% endif %} to {{ sender_name }}.
+
+{{ link }}
+
+The link is valid for {{ days }} day{% if days != 1 %}s{% endif %}.

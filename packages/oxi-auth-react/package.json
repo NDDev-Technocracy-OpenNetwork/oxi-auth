@@ -1,0 +1,45 @@
+{
+  "name": "oxi-auth-react",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Headless React hooks, state machines, and typed HTTP client for oxi-auth",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "bun": ">=1.5",
+    "node": ">=24"
+  },
+  "peerDependencies": {
+    "react": ">=19.0.0"
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "check": "tsc --noEmit && biome ci . && oxlint --deny-warnings src tests",
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/node": "24.10.1",
+    "@types/react": "19.2.7",
+    "@types/react-dom": "19.2.3",
+    "oxlint": "1.99.0",
+    "react": "19.2.3",
+    "react-dom": "19.2.3",
+    "typescript": "7.1.2"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth.git",
+    "directory": "packages/oxi-auth-react"
+  }
+}

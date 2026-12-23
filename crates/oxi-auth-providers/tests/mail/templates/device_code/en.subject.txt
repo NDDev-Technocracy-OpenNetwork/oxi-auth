@@ -1,0 +1,1 @@
+{{ sender_name }}: confirm a new device

@@ -1,0 +1,9 @@
+Hello{% if person_name %}, {{ person_name }}{% endif %}!
+
+The code to confirm joining your accounts:
+
+{{ code }}
+
+The code is valid for {{ minutes }} minute{% if minutes != 1 %}s{% endif %}.
+
+If this was not you, ignore this letter.

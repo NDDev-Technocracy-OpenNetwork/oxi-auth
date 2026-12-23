@@ -1,0 +1,206 @@
+diff --git a/sqlx-core/src/transaction.rs b/sqlx-core/src/transaction.rs
+index 46f89d25..97de53ca 100644
+--- a/sqlx-core/src/transaction.rs
++++ b/sqlx-core/src/transaction.rs
+@@ -22,6 +22,10 @@ pub trait TransactionManager {
+     ///
+     /// If we are already inside a transaction and `statement.is_some()`, then
+     /// `Error::InvalidSavePoint` is returned without running any statements.
++    ///
++    /// If this returns an error, or the future is dropped before it completes, the connection
++    /// must be left at the transaction depth it had before the call. The caller does not
++    /// roll back in that case.
+     fn begin(
+         conn: &mut <Self::Database as Database>::Connection,
+         statement: Option<SqlStr>,
+@@ -100,19 +104,18 @@ where
+         conn: impl Into<MaybePoolConnection<'c, DB>>,
+         statement: Option<SqlStr>,
+     ) -> BoxFuture<'c, Result<Self, Error>> {
+-        let conn = conn.into();
++        let mut conn = conn.into();
+ 
+         Box::pin(async move {
+-            let mut tx = Self {
+-                connection: conn,
++            // If this fails or doesn't complete, it's up to the driver to undo what it started.
++            // `start_rollback` can't be used for that here: it ends the innermost level that is
++            // open, which is the enclosing transaction if the new level was never entered.
++            DB::TransactionManager::begin(&mut conn, statement).await?;
+ 
+-                // If the call to `begin` fails or doesn't complete we want to attempt a rollback in case the transaction was started.
++            Ok(Self {
++                connection: conn,
+                 open: true,
+-            };
+-
+-            DB::TransactionManager::begin(&mut tx.connection, statement).await?;
+-
+-            Ok(tx)
++            })
+         })
+     }
+ 
+diff --git a/sqlx-postgres/src/transaction.rs b/sqlx-postgres/src/transaction.rs
+index 6ae0da53..234ad256 100644
+--- a/sqlx-postgres/src/transaction.rs
++++ b/sqlx-postgres/src/transaction.rs
+@@ -25,14 +25,24 @@ impl TransactionManager for PgTransactionManager {
+             None => begin_ansi_transaction_sql(depth),
+         };
+ 
++        if depth > 0 {
++            // A savepoint doesn't need the guard below. Nothing has run inside of it yet, so
++            // there is nothing to undo, and if the server refused to create it then rolling
++            // back to it would be an error, or find an older savepoint with the same name.
++            conn.queue_simple_query(statement.as_str())?;
++            conn.wait_until_ready().await?;
++            conn.inner.transaction_depth += 1;
++
++            return Ok(());
++        }
++
+         let rollback = Rollback::new(conn);
+         rollback.conn.queue_simple_query(statement.as_str())?;
+-        // Claim the depth before the round trip, not after. `start_rollback` -- which both
+-        // this guard and `Transaction`'s own drop guard call -- is a no-op while the depth is
+-        // zero, so a future cancelled during the await below would otherwise leave the server
+-        // in a transaction with nothing queued to end it. `Pool` then hands that connection
+-        // to the next borrower, whose statements silently run inside it. Unwound just below
+-        // if the BEGIN did not take.
++        // Claim the depth before the round trip, not after. `start_rollback` -- which this
++        // guard calls -- is a no-op while the depth is zero, so a future cancelled during the
++        // await below would otherwise leave the server in a transaction with nothing queued to
++        // end it. `Pool` then hands that connection to the next borrower, whose statements
++        // silently run inside it. Unwound just below if the BEGIN did not take.
+         rollback.conn.inner.transaction_depth += 1;
+         rollback.conn.wait_until_ready().await?;
+         if !rollback.conn.in_transaction() {
+diff --git a/tests/any/any.rs b/tests/any/any.rs
+index 2c57a237..3f703163 100644
+--- a/tests/any/any.rs
++++ b/tests/any/any.rs
+@@ -1,3 +1,4 @@
++use futures_util::FutureExt;
+ use sqlx::any::{install_default_drivers, AnyRow};
+ use sqlx::{Any, Connection, Executor, Row};
+ use sqlx_core::error::BoxDynError;
+@@ -208,3 +209,75 @@ async fn it_can_query_by_string_args() -> sqlx::Result<()> {
+ 
+     Ok(())
+ }
++
++// Regression (#4445): a nested `begin()` that failed or was cancelled rolled back the enclosing
++// transaction instead. Earlier writes were lost, later ones ran outside of any transaction, and
++// `commit()` or `rollback()` returned `Ok` without sending anything.
++#[sqlx_macros::test]
++async fn it_keeps_the_outer_transaction_if_nested_begin_fails() -> anyhow::Result<()> {
++    install_default_drivers();
++
++    let mut conn = new::<Any>().await?;
++    conn.execute("CREATE TEMPORARY TABLE nested_begin_fails (id INTEGER)")
++        .await?;
++
++    let mut outer = conn.begin().await?;
++    outer
++        .execute("INSERT INTO nested_begin_fails VALUES (1)")
++        .await?;
++
++    // custom `BEGIN` statements are not allowed if we're already in a transaction
++    let nested = outer.begin_with("BEGIN").await.map(drop);
++    assert!(
++        matches!(nested, Err(Error::InvalidSavePointStatement)),
++        "unexpected result: {nested:?}"
++    );
++
++    outer
++        .execute("INSERT INTO nested_begin_fails VALUES (2)")
++        .await?;
++    outer.rollback().await?;
++
++    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM nested_begin_fails")
++        .fetch_one(&mut conn)
++        .await?;
++    assert_eq!(count, 0, "a write was not rolled back");
++
++    Ok(())
++}
++
++#[sqlx_macros::test]
++async fn it_keeps_the_outer_transaction_if_nested_begin_is_cancelled() -> anyhow::Result<()> {
++    install_default_drivers();
++
++    let mut conn = new::<Any>().await?;
++    conn.execute("CREATE TEMPORARY TABLE nested_begin_cancelled (id INTEGER)")
++        .await?;
++
++    let mut outer = conn.begin().await?;
++    outer
++        .execute("INSERT INTO nested_begin_cancelled VALUES (1)")
++        .await?;
++
++    // Drop `begin()` after the first poll, while the database is still busy with the statement
++    // before it. Try again if the answer was already there.
++    let slow = "WITH RECURSIVE n (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM n WHERE n < 1000) \
++                SELECT COUNT(*) FROM n AS a, n AS b, n AS c WHERE c.n <= 3";
++    let cancelled = (0..20).any(|_| {
++        drop(outer.execute(slow).now_or_never());
++        outer.begin().now_or_never().is_none()
++    });
++    assert!(cancelled, "`begin()` never had to wait");
++
++    outer
++        .execute("INSERT INTO nested_begin_cancelled VALUES (2)")
++        .await?;
++    outer.commit().await?;
++
++    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM nested_begin_cancelled")
++        .fetch_one(&mut conn)
++        .await?;
++    assert_eq!(count, 2, "a write was not committed");
++
++    Ok(())
++}
+diff --git a/tests/postgres/postgres.rs b/tests/postgres/postgres.rs
+index d6cb7bf0..d123193a 100644
+--- a/tests/postgres/postgres.rs
++++ b/tests/postgres/postgres.rs
+@@ -574,6 +574,38 @@ async fn it_can_work_with_nested_transactions() -> anyhow::Result<()> {
+     Ok(())
+ }
+ 
++// If the server refuses to create a savepoint, there is nothing to roll back to. A queued
++// `ROLLBACK TO SAVEPOINT` would fail the next statement or, if an earlier savepoint had the same
++// name, revive the aborted transaction without the writes made since.
++#[sqlx_macros::test]
++async fn it_does_not_roll_back_to_a_savepoint_that_was_not_created() -> anyhow::Result<()> {
++    let mut conn = new::<Postgres>().await?;
++
++    for with_earlier_savepoint in [false, true] {
++        let mut tx = conn.begin().await?;
++
++        if with_earlier_savepoint {
++            // `ROLLBACK TO SAVEPOINT` keeps the savepoint
++            tx.begin().await?.rollback().await?;
++        }
++
++        tx.execute("SELECT 1 / 0").await.unwrap_err();
++
++        let err = tx.begin().await.unwrap_err();
++        assert_eq!(err.into_database_error().unwrap().code().unwrap(), "25P02");
++
++        // still in the aborted transaction
++        assert!(tx.is_in_transaction());
++        let err = tx.execute("SELECT 1").await.unwrap_err();
++        assert_eq!(err.into_database_error().unwrap().code().unwrap(), "25P02");
++
++        tx.rollback().await?;
++        conn.execute("SELECT 1").await?;
++    }
++
++    Ok(())
++}
++
+ #[sqlx_macros::test]
+ async fn it_can_drop_multiple_transactions() -> anyhow::Result<()> {
+     let mut conn = new::<Postgres>().await?;

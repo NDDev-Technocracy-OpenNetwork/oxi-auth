@@ -1,0 +1,39 @@
+# A project that connects oxi-auth the way a stranger does. It has a workspace of its own, so it
+# shares nothing with the module but the paths below. A real project writes
+# `oxi-auth-pg = { git = "https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth" }` instead.
+[workspace]
+resolver = "3"
+members = ["pedal", "trails"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+oxi-auth-axum = { path = "../../crates/oxi-auth-axum" }
+oxi-auth-core = { path = "../../crates/oxi-auth-core" }
+oxi-auth-pg = { path = "../../crates/oxi-auth-pg" }
+oxi-auth-providers = { path = "../../crates/oxi-auth-providers" }
+oxi-auth-verify = { version = "=0.4.0", git = "https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth-verify", tag = "v0.4.0", features = ["axum"] }
+oxi-auth-rls = { path = "../../crates/oxi-auth-rls" }
+trails = { path = "trails" }
+
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
+chrono = "0.4.44"
+http-body-util = "0.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+# The same version as in the module: a transaction of the project is handed over to it.
+sqlx = { version = "0.9.1", default-features = false, features = ["chrono", "macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "uuid"] }
+thiserror = "2.0"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync"] }
+tower = { version = "0.5", features = ["util"] }
+uuid = { version = "1.21", features = ["serde", "v7"] }

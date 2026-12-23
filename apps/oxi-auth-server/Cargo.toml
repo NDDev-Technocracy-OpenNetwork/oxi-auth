@@ -1,0 +1,53 @@
+[package]
+name = "oxi-auth-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Standalone pure-Rust 2024 authentication service composition root wiring PG 19 RLS, Valkey 9, multi-kid tmpfs key reload, and zero-PII structured telemetry"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+clap.workspace = true
+oxi-auth-axum.workspace = true
+oxi-auth-core.workspace = true
+oxi-auth-journal.workspace = true
+oxi-auth-pg.workspace = true
+oxi-auth-providers.workspace = true
+oxi-auth-valkey.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util"] }
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+futures-core.workspace = true
+hex.workspace = true
+oxi-auth-verify = { workspace = true, features = ["axum"] }
+oxi-auth-verify-core.workspace = true
+rcgen.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+sqlx.workspace = true
+tokio-rustls = { version = "0.26.6", default-features = false }
+webpki-roots.workspace = true
+
+# Needs the external verifier examples, so `cargo test` skips it and `just verifiers-live` starts it.
+[[test]]
+name = "live_verifiers"
+test = false
+
+# Needs Bun to exercise `packages/oxi-auth-react` against the live server.
+[[test]]
+name = "live_react"
+test = false

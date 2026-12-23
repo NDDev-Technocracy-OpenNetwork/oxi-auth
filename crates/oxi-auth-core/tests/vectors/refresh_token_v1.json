@@ -1,0 +1,32 @@
+[
+  {
+    "name": "first token",
+    "key_id": "seal-v1",
+    "key_hex": "eb89b376c1b3f4911df4fc04a6228dbcd6564b5b8a130ae624a8984ff8779d68",
+    "salt_hex": "47edf84cdb420deaeb3433dc9c58c8f6ea92e5de0714cc4096b7b50322432dc1",
+    "session_id": "dfa45fb0-0b7d-4ff8-9ef2-f240637f2130",
+    "counter": 1,
+    "origin": "https://a.example",
+    "token": "AQdzZWFsLXYx36RfsAt9T_ie8vJAY38hMAAAAAAAAAABqf-_0i_97-yh8ivNyJrjcQfOkcl_Mtz55a-T0evOAL0"
+  },
+  {
+    "name": "rotated many times",
+    "key_id": "seal-2026-12",
+    "key_hex": "cf91af8c750c0ae0f8cde07a3dca5a7d503a39992cf9cf0f1b1480b80c741e09",
+    "salt_hex": "1b6765116268f2a7a5391eba25fc836edc849d0096e871e5bb9a45f0893c7be5",
+    "session_id": "9871dfd0-d0b7-4a10-a273-cc8872235e64",
+    "counter": 70000,
+    "origin": "https://staff.a.example:8443",
+    "token": "AQxzZWFsLTIwMjYtMTKYcd_Q0LdKEKJzzIhyI15kAAAAAAABEXCBna3OjXr_L_m5WHRffvhlJqYfKrCHNja-w-qm98oUmw"
+  },
+  {
+    "name": "longest key id, largest number",
+    "key_id": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk",
+    "key_hex": "ffef6a2d7bd8e10bd2a0acbfa235d2e874e51b58a7894264994c8a5a56a168b1",
+    "salt_hex": "8bf592d9b59e20fddf232254d1874a19f9dded846fa3c006f82c0ddb1581bb1a",
+    "session_id": "4d52fd1b-2bac-48e1-93b7-0b93ba2a751f",
+    "counter": 9223372036854775806,
+    "origin": "https://b.example",
+    "token": "AUBra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2tra2trTVL9GyusSOGTtwuTuip1H3_________-e3Fndd9whBkZwCgDDUTMyphJlpXKnGiE_D0bFviGY-c"
+  }
+]

@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="en">
+<body>
+<p>Hello{% if person_name %}, {{ person_name }}{% endif %}!</p>
+<p>The code to confirm your address:</p>
+<p><strong>{{ code }}</strong></p>
+<p>The code is valid for {{ minutes }} minute{% if minutes != 1 %}s{% endif %}. Never share the code with anybody.</p>
+<p>If this was not you, ignore this email.</p>
+</body>
+</html>

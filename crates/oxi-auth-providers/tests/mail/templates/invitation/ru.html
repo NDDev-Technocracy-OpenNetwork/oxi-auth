@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="ru">
+<body>
+<p>Здравствуйте{% if person_name %}, {{ person_name }}{% endif %}!</p>
+<p>{% if inviter_name %}{{ inviter_name }} приглашает вас{% else %}Вас приглашают{% endif %} в «{{ sender_name }}».</p>
+<p><a href="{{ link }}">{{ link }}</a></p>
+<p>Ссылка действует {{ days }} {% if days % 10 == 1 and days % 100 != 11 %}день{% elif days % 10 in [2, 3, 4] and days % 100 not in [12, 13, 14] %}дня{% else %}дней{% endif %}.</p>
+</body>
+</html>

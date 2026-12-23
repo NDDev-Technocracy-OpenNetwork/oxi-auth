@@ -1,0 +1,104 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/oxi-auth-rls",
+    "crates/oxi-auth-core",
+    "crates/oxi-auth-pg",
+    "crates/oxi-auth-valkey",
+    "crates/oxi-auth-providers",
+    "crates/oxi-auth-journal",
+    "crates/oxi-auth-axum",
+    "apps/oxi-auth-server",
+    "tests/compat",
+]
+
+[workspace.package]
+version = "0.2.1"
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0"
+repository = "https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth"
+readme = "README.md"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# Password hashing is slow on purpose. Without optimization the tests would wait for minutes.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+[workspace.dependencies]
+argon2 = { version = "0.5.3", features = ["std", "zeroize"] }
+aws-lc-rs = { version = "1.20.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
+aws-sdk-s3 = { version = "1.166.0", default-features = false, features = ["http-1x", "rt-tokio"] }
+aws-smithy-runtime-api = { version = "1.23.0", features = ["client", "http-1x"] }
+axum = { version = "0.8.9", default-features = false, features = ["form", "http1", "http2", "json", "matched-path", "query", "tokio"] }
+base64 = "0.22.1"
+blake3 = "1.8.9"
+chrono = { version = "0.4.44", features = ["serde"] }
+clap = { version = "4.6", features = ["derive", "env"] }
+cookie = "0.18.4"
+data-encoding = "2.9.0"
+dynosaur = "0.3.1"
+ed25519-dalek = { version = "2.2.0", features = ["pkcs8", "rand_core", "zeroize"] }
+email_address = { version = "0.3.1", default-features = false, features = ["std"] }
+futures-core = "0.3"
+hex = "0.4.3"
+hmac = "0.13.0"
+http = "1.4.0"
+http-body-util = "0.1"
+idna = "1.1.0"
+# The zones come from the system when it has them, and from the crate in a bare container.
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-zoneinfo"] }
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["aws_lc_rs"] }
+lettre = { version = "0.11.26", default-features = false, features = ["aws-lc-rs", "builder", "smtp-transport", "tokio1-rustls", "webpki-roots"] }
+minijinja = { version = "3.1.0", default-features = false, features = ["fuel"] }
+oxi-auth-verify-core = { version = "=0.4.0", git = "https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth-verify", tag = "v0.4.0" }
+oxi-auth-verify = { version = "=0.4.0", git = "https://github.com/NDDev-Technocracy-OpenNetwork/oxi-auth-verify", tag = "v0.4.0" }
+oxi-auth-rls = { path = "crates/oxi-auth-rls" }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "std"] }
+rand = "0.8.5"
+rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "pem"] }
+redis = { version = "1.8.5", default-features = false, features = ["connection-manager", "script", "streams", "tls-rustls-webpki-roots", "tokio-comp", "tokio-rustls-comp"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "rustls-no-provider"] }
+# Exact version: the phone lookup key depends on its rules and number tables.
+rlibphonenumber = "=2.2.21"
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+serde_path_to_error = "0.1.20"
+sha1 = "0.10.6"
+sha2 = "0.11.0"
+sqlx = { version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "chrono", "json", "macros", "migrate", "uuid"] }
+sqlx-core = { version = "0.9.1", default-features = false }
+subtle = "2.6.1"
+thiserror = "2.0"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+totp-rs = { version = "6.0.0", default-features = false, features = ["otpauth", "zeroize"] }
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7.1", features = ["csrf", "limit", "trace"] }
+tracing = "0.1"
+ts-rs = { version = "12.0.1", features = ["chrono-impl", "serde-json-impl", "url-impl", "uuid-impl"] }
+unicode-normalization = "0.1.26"
+url = { version = "2.5", features = ["serde"] }
+utoipa = { version = "6.0.0", features = ["chrono", "url", "uuid"] }
+uuid = { version = "1.21", features = ["serde", "v4", "v7"] }
+webauthn-rs = { version = "0.6.3", features = ["danger-allow-state-serialisation"] }
+webpki-roots = "1.0"
+wiremock = "0.6.5"
+xorf = { version = "0.13.0", default-features = false, features = ["binary-fuse"] }
+zeroize = { version = "1.8", features = ["derive"] }
+
+oxi-auth-core = { version = "0.2.1", path = "crates/oxi-auth-core" }
+oxi-auth-journal = { version = "0.2.1", path = "crates/oxi-auth-journal" }
+oxi-auth-pg = { version = "0.2.1", path = "crates/oxi-auth-pg" }
+oxi-auth-valkey = { version = "0.2.1", path = "crates/oxi-auth-valkey" }
+oxi-auth-providers = { version = "0.2.1", path = "crates/oxi-auth-providers" }
+oxi-auth-axum = { version = "0.2.1", path = "crates/oxi-auth-axum" }

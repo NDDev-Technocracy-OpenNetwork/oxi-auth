@@ -1,0 +1,10 @@
+/target
+/bindings
+**/*.rs.bk
+*.env
+.env.*
+!.env.example
+.DS_Store
+.graf/
+/packages/oxi-auth-react/dist/
+/packages/oxi-auth-react/node_modules/

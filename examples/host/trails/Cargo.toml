@@ -1,0 +1,15 @@
+[package]
+name = "trails"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "A service next to the rental that only asks who is calling: no database, no Valkey"
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+oxi-auth-verify.workspace = true
+tokio.workspace = true

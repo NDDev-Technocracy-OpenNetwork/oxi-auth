@@ -1,0 +1,39 @@
+[package]
+name = "oxi-auth-journal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+description = "Erasure journal of oxi-auth in an S3-compatible storage on another machine, for projects without a journal of their own"
+categories = ["authentication", "cryptography"]
+keywords = ["erasure", "gdpr", "journal", "s3", "audit"]
+exclude = ["tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-sdk-s3.workspace = true
+aws-smithy-runtime-api.workspace = true
+chrono.workspace = true
+hex.workspace = true
+hmac.workspace = true
+http.workspace = true
+oxi-auth-core.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+url.workspace = true
+uuid.workspace = true
+webpki-roots.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
+tokio.workspace = true

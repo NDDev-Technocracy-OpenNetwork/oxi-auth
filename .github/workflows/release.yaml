@@ -1,0 +1,141 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'NDDev-Technocracy-OpenNetwork/oxi-auth' && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag_sha: ${{ steps.gate.outputs.tag_sha }}
+    steps:
+      - name: Check the signed tag, main history and latest CI run for this commit
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          number='(0|[1-9][0-9]*)'
+          pattern="^v${number}[.]${number}[.]${number}$"
+          [[ "$GITHUB_REF_NAME" =~ $pattern ]]
+
+          repo="repos/$GITHUB_REPOSITORY"
+          tag_sha=$(gh api "$repo/git/ref/tags/$GITHUB_REF_NAME" |
+            jq -er 'select(.object.type == "tag") | .object.sha')
+          gh api "$repo/git/tags/$tag_sha" |
+            jq -e --arg sha "$tag_sha" '
+              .sha == $sha and .tag == env.GITHUB_REF_NAME and
+              .verification.verified == true and .verification.reason == "valid" and
+              .object.type == "commit" and .object.sha == env.GITHUB_SHA'
+          gh api "$repo/compare/$GITHUB_SHA...main" |
+            jq -e '.merge_base_commit.sha == env.GITHUB_SHA'
+
+          gh api "$repo/actions/workflows/ci.yaml/runs?branch=main&event=push&head_sha=$GITHUB_SHA&per_page=1" |
+            jq -e '.workflow_runs[0] |
+              .head_sha == env.GITHUB_SHA and .head_branch == "main" and
+              .event == "push" and .status == "completed" and .conclusion == "success"'
+          echo "tag_sha=$tag_sha" >> "$GITHUB_OUTPUT"
+
+  build-and-publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      BUNDLE: "oxi-auth-server-${{ github.ref_name }}-x86_64-unknown-linux-gnu"
+    steps:
+      - name: Check out the verified commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check the Rust toolchain and server version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          [[ "$(rustc --version)" == "rustc $channel "* ]]
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -er '.packages[] | select(.name == "oxi-auth-server") | .version')
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+
+      - name: Build the server on Ubuntu 24.04
+        env:
+          CARGO_INCREMENTAL: "0"
+        run: cargo build --release --locked --bin oxi-auth-server --target-dir target
+
+      - name: Package the server and checksums
+        id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir dist "$RUNNER_TEMP/$BUNDLE"
+          cp target/release/oxi-auth-server LICENSE NOTICE README.md "$RUNNER_TEMP/$BUNDLE/"
+          python3 scripts/release-notices.py > "$RUNNER_TEMP/$BUNDLE/THIRD-PARTY.txt"
+          tar -C "$RUNNER_TEMP" -czf "dist/$BUNDLE.tar.gz" "$BUNDLE"
+          (cd dist && sha256sum "$BUNDLE.tar.gz" > SHA256SUMS)
+
+      - name: Verify the checksums and run the archived server
+        id: smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          unpack=$(mktemp -d "$RUNNER_TEMP/unpack.XXXXXXXX")
+          tar -C "$unpack" -xzf "dist/$BUNDLE.tar.gz"
+          python3 scripts/release-notices.py > "$unpack/expected.txt"
+          cmp "$unpack/expected.txt" "$unpack/$BUNDLE/THIRD-PARTY.txt"
+          for file in LICENSE NOTICE README.md; do
+            cmp "$file" "$unpack/$BUNDLE/$file"
+          done
+          server="$unpack/$BUNDLE/oxi-auth-server"
+          cmp target/release/oxi-auth-server "$server"
+          version=$("$server" --version)
+          [[ "$version" == "oxi-auth-server ${GITHUB_REF_NAME#v}" ]]
+
+      - name: Attest both release files
+        id: attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/${{ env.BUNDLE }}.tar.gz
+            dist/SHA256SUMS
+          create-storage-record: false
+
+      - name: Verify provenance and publish the GitHub release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_SHA: ${{ needs.verify.outputs.tag_sha }}
+          PROVENANCE: ${{ steps.attest.outputs.bundle-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          files=("dist/$BUNDLE.tar.gz" dist/SHA256SUMS)
+          for file in "${files[@]}"; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --bundle "$PROVENANCE" \
+              --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA"
+          done
+          gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" |
+            jq -e '.object.type == "tag" and .object.sha == env.TAG_SHA'
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --generate-notes \
+            --notes "Server built on Ubuntu 24.04 (x86_64). Install Rust libraries from the signed Git tag $GITHUB_REF_NAME."

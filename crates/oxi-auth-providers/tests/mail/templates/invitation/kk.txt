@@ -1,0 +1,7 @@
+Сәлеметсіз бе{% if person_name %}, {{ person_name }}{% endif %}!
+
+{% if inviter_name %}{{ inviter_name }} сізді «{{ sender_name }}» қызметіне қосылуға шақырды{% else %}Сіз «{{ sender_name }}» қызметіне қосылуға шақырылдыңыз{% endif %}.
+
+{{ link }}
+
+Сілтеме {{ days }} күн жарамды.

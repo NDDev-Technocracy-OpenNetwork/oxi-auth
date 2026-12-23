@@ -1,0 +1,44 @@
+[package]
+name = "oxi-auth-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+description = "Pure-Rust 2024 zero-I/O hexagonal authentication domain: principals, strict Ed25519 at+jwt/JWKS, Argon2id, HKDF-AEAD refresh grace, TOTP, OAuth/Telegram verification, roles and permissions, consent/erasure, and typed ports"
+categories = ["authentication", "cryptography"]
+keywords = ["authentication", "oauth", "passkeys", "rbac", "totp"]
+exclude = ["tests/"]
+
+[lints]
+workspace = true
+
+[dependencies]
+argon2.workspace = true
+aws-lc-rs.workspace = true
+base64.workspace = true
+blake3.workspace = true
+chrono.workspace = true
+data-encoding.workspace = true
+dynosaur.workspace = true
+ed25519-dalek.workspace = true
+email_address.workspace = true
+hex.workspace = true
+hmac.workspace = true
+oxi-auth-verify-core.workspace = true
+idna.workspace = true
+rand.workspace = true
+rlibphonenumber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+totp-rs.workspace = true
+ts-rs.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+zeroize.workspace = true

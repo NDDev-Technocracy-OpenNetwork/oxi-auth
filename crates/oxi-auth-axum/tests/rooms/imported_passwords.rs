@@ -1,0 +1,578 @@
+//! Sign-in of people whose password came from an older project. The hashes were made by pwdlib and
+//! argon2-cffi from invented passwords.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::Router;
+use axum::http::StatusCode;
+use axum::http::header::SET_COOKIE;
+use oxi_auth_core::clock::Clock;
+use oxi_auth_core::contact::Email;
+use oxi_auth_core::import::{
+    ImportKey, ImportedContact, ImportedMembership, ImportedPassword, ImportedPerson,
+    ImportedState, Standing,
+};
+use oxi_auth_core::imported_password::mark_imported_hash;
+use oxi_auth_core::letters::Occasion;
+use oxi_auth_core::password::{Argon2Policy, PasswordGate};
+use oxi_auth_core::people::{EntranceUse, NewContact, NewMembership, NewPerson, StartingRole};
+use oxi_auth_core::ports::{
+    BreachChecker, BreachListKind, BreachLookup, ContactStore, CredentialStore, DynBreachChecker,
+    ImportStore, PeopleStore,
+};
+use oxi_auth_core::sign_in::SignInRules;
+use oxi_auth_core::weak_password::WeakPasswordList;
+use oxi_auth_core::{AuthError, SecretString};
+use oxi_auth_pg::store::{create_member, redeem_address_proof};
+use oxi_auth_providers::TokioPasswordHasher;
+use oxi_auth_providers::password_pool::DEFAULT_MAX_WAIT;
+use serde_json::{Value, json};
+use tokio::sync::OnceCell;
+use uuid::Uuid;
+
+use crate::support::{
+    ALICE, TestAuthBuilder, TestEnv, code_in, enroll_totp, letter_to, letters_to, send_json,
+    sign_in,
+};
+
+const OLD: &str = "synthetic-old-pass";
+const ARGON_64M: &str = "$argon2id$v=19$m=65536,t=3,p=4$hzpeG1ewfhotWhnfvkohJg$Mo200aFVMaeY0hOLNLOAT70nC9j6fIPLVFgNE/m7lh8";
+const ARGON_19M: &str = "$argon2id$v=19$m=19456,t=2,p=1$LWfeXXu26gQG/y2ZWsYNeg$+PXkRzltWAcIGoncixdl0zZsKlGQsc0byUh21eggsoY";
+/// Nobody has such hashes any more, and they are not accepted.
+const BCRYPT: &str = "$2b$12$OqeR8ZRZm6P4mGBKXIM1XuZOgpS0nwfDCeXfI7XT.f4Vsuwcpb5K6";
+/// 8 characters, shorter than a new password may be here.
+const SHORT: (&str, &str) = (
+    "old8char",
+    "$argon2id$v=19$m=1024,t=1,p=1$KDgS4bu9aBzpeYh5Stw9Pg$nxfl4b9iWmVZQdXLXDBTLT5kghesSur3/YuO/Cx/aio",
+);
+/// In the test list of breached passwords.
+const LEAKED: (&str, &str) = (
+    "every good boy deserves fudge",
+    "$argon2id$v=19$m=1024,t=1,p=1$u1R49cNS/c40s/HCyoh/XQ$70cQcE9ZvuZcEhlACMu0kue5IRE50Ybv+sl2YiLi0ys",
+);
+/// One for all tests: it measures the time of an answer when it is made.
+static HASHER: OnceCell<TokioPasswordHasher> = OnceCell::const_new();
+
+/// The server of a project that has moved: imported passwords are on.
+async fn moved_with(
+    env: &TestEnv,
+    tune: impl FnOnce(TestAuthBuilder) -> TestAuthBuilder,
+) -> Router {
+    let hasher = HASHER
+        .get_or_init(|| async {
+            TokioPasswordHasher::new(Argon2Policy::owasp_default(), 4, DEFAULT_MAX_WAIT)
+                .unwrap()
+                .with_imported_passwords()
+                .await
+                .unwrap()
+        })
+        .await;
+    env.app_with(|b| tune(b.password_hasher(hasher.clone())))
+}
+
+async fn moved(env: &TestEnv) -> Router {
+    moved_with(env, |b| b).await
+}
+
+async fn person(
+    env: &TestEnv,
+    tenant: Uuid,
+    email: &str,
+    stored: Option<String>,
+    requires_second_factor: bool,
+) -> Uuid {
+    let person = NewPerson {
+        contacts: vec![NewContact::imported(
+            Email::parse(email).unwrap().into(),
+            env.clock.now(),
+        )],
+        password_hash: stored.map(SecretString::new),
+        ..NewPerson::default()
+    };
+    let membership = NewMembership {
+        tenant_id: tenant,
+        requires_second_factor,
+        role: Some(StartingRole::OwnerByServer),
+    };
+    env.pg
+        .create_member(person, membership, env.clock.now())
+        .await
+        .unwrap()
+        .person_id
+}
+
+/// The stored hash and the version of the password.
+async fn stored(env: &TestEnv, tenant: Uuid, email: &str) -> (String, u64) {
+    let password = env
+        .pg
+        .find_for_password(tenant, &Email::parse(email).unwrap().into())
+        .await
+        .unwrap()
+        .and_then(|subject| subject.password)
+        .unwrap();
+    (password.hash.expose_secret().to_owned(), password.version)
+}
+
+fn imported(hash: &str) -> String {
+    mark_imported_hash(hash).expect("the hash is accepted")
+}
+
+async fn login(app: &Router, tenant: Uuid, login: &str, password: &str) -> (StatusCode, Value) {
+    let (status, _, body) = send_json(
+        app,
+        "POST",
+        "/v1/auth/login",
+        &[],
+        serde_json::json!({ "tenant_id": tenant, "identifier": login, "password": password }),
+    )
+    .await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn a_person_signs_in_after_the_move_and_notices_nothing() {
+    let env = TestEnv::start().await;
+    let app = moved(&env).await;
+    let tenant = env.tenant("tenant-a").await;
+    for (name, password, hash) in [
+        ("argon@example.test", OLD, ARGON_64M),
+        ("argon19m@example.test", OLD, ARGON_19M),
+        ("short@example.test", SHORT.0, SHORT.1),
+    ] {
+        person(&env, tenant, name, mark_imported_hash(hash), false).await;
+        let (status, _) = login(&app, tenant, name, "a wrong password").await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(stored(&env, tenant, name).await, (imported(hash), 1));
+
+        let (status, body) = login(&app, tenant, name, password).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.get("password_change_advised").is_none(), "{body}");
+        // It is the same password, so its version stays.
+        let (own, version) = stored(&env, tenant, name).await;
+        assert_eq!(version, 1);
+        assert!(own.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"), "{own}");
+
+        // From now on the person needs nothing imported: the ordinary server knows them.
+        sign_in(&env.app, tenant, name, password).await;
+        assert_eq!(stored(&env, tenant, name).await, (own, 1));
+    }
+}
+
+#[tokio::test]
+async fn what_is_not_a_password_refuses_like_an_unknown_login() {
+    let env = TestEnv::start().await;
+    let tenant = env.tenant("tenant-a").await;
+    let marks = [
+        "!erased:4f2c1a",
+        "",
+        "imported:",
+        "imported:!erased:4f2c1a",
+        BCRYPT,
+        "imported:$2b$12$OqeR8ZRZm6P4mGBKXIM1XuZOgpS0nwfDCeXfI7XT.f4Vsuwcpb5K6",
+        "\u{fffd}$$",
+    ];
+    // Persistence itself rejects empty password hashes with `WeakPasswordHash`.
+    let empty_reject = env
+        .pg
+        .create_member(
+            NewPerson {
+                contacts: vec![NewContact::imported(
+                    Email::parse("empty-reject@example.test").unwrap().into(),
+                    env.clock.now(),
+                )],
+                password_hash: Some(SecretString::new("")),
+                ..NewPerson::default()
+            },
+            NewMembership {
+                tenant_id: tenant,
+                requires_second_factor: false,
+                role: Some(StartingRole::OwnerByServer),
+            },
+            env.clock.now(),
+        )
+        .await;
+    assert!(
+        matches!(empty_reject, Err(AuthError::WeakPasswordHash(_))),
+        "empty stored hash must be refused on create_member: {empty_reject:?}"
+    );
+
+    // Even if a corrupt or non-password string already sits in `password_credential`, login
+    // refuses identically to an unknown account.
+    for (i, text) in marks.iter().enumerate() {
+        let name = format!("person{i}@example.test");
+        let user_id = person(&env, tenant, &name, None, false).await;
+        env.execute_as_identity(
+            sqlx::query(
+                "INSERT INTO password_credential (person_id, hash, changed_at) VALUES ($1, $2, $3)",
+            )
+            .bind(user_id)
+            .bind(*text)
+            .bind(env.clock.now()),
+        )
+        .await
+        .unwrap();
+    }
+    // Typing the stored text itself opens nothing either. Without imported passwords that is quick.
+    for (app, typed_text) in [(moved(&env).await, false), (env.app.clone(), true)] {
+        let unknown = login(&app, tenant, "nobody@example.test", OLD).await;
+        assert_eq!(unknown.0, StatusCode::UNAUTHORIZED);
+        for (i, text) in marks.iter().enumerate() {
+            let name = format!("person{i}@example.test");
+            assert_eq!(login(&app, tenant, &name, OLD).await, unknown, "{text}");
+            if typed_text {
+                assert_eq!(login(&app, tenant, &name, text).await, unknown, "{text}");
+            }
+        }
+    }
+}
+
+/// The new password is saved while the old one is still being checked.
+#[tokio::test]
+async fn a_password_changed_during_the_sign_in_is_not_lost() {
+    let env = TestEnv::start().await;
+    let app = moved(&env).await;
+    let tenant = env.tenant("tenant-a").await;
+    let user = person(&env, tenant, ALICE, mark_imported_hash(ARGON_64M), false).await;
+    let new = env.hash("copper lantern quiet river").await;
+
+    let old_sign_in = login(&app, tenant, ALICE, OLD);
+    let change = async {
+        // The answer waits for a good part of a second, and the hash is read at its beginning.
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let hash = SecretString::new(new.clone());
+        env.pg
+            .set_password(user, hash, false, &Occasion::at(env.clock.now()))
+            .await
+            .unwrap();
+    };
+    let ((status, _), ()) = tokio::join!(old_sign_in, change);
+    // Either answer is fine here. What counts is the password that stays.
+    assert_ne!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(stored(&env, tenant, ALICE).await, (new, 2));
+    let (status, _) = login(&app, tenant, ALICE, OLD).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    sign_in(&app, tenant, ALICE, "copper lantern quiet river").await;
+}
+
+#[tokio::test]
+async fn a_leaked_password_signs_in_with_the_advice_to_change_it() {
+    let env = TestEnv::start().await;
+    let app = moved(&env).await;
+    let tenant = env.tenant("tenant-a").await;
+
+    person(&env, tenant, ALICE, mark_imported_hash(LEAKED.1), false).await;
+    // The advice stays after the hash has become our own.
+    for _ in 0..2 {
+        let (status, body) = login(&app, tenant, ALICE, LEAKED.0).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["password_change_advised"], true);
+    }
+    // A wrong password gets no advice.
+    let (_, body) = login(&app, tenant, ALICE, "another wrong password").await;
+    assert!(!body.to_string().contains("advised"), "{body}");
+
+    // With a second factor the advice comes in the answer to the password.
+    let signed = sign_in(&app, tenant, ALICE, LEAKED.0).await;
+    enroll_totp(&env, &signed.bearer).await;
+    let (status, body) = login(&app, tenant, ALICE, LEAKED.0).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["mfa_required"], true);
+    assert_eq!(body["password_change_advised"], true);
+    assert!(
+        stored(&env, tenant, ALICE)
+            .await
+            .0
+            .starts_with("$argon2id$")
+    );
+
+    let enforced = "enforced@example.test";
+    person(&env, tenant, enforced, mark_imported_hash(LEAKED.1), true).await;
+    // With default SignInRules (email_code_counts = true), a verified email counts as a second
+    // step, so the server asks for an email code with the advice attached.
+    let (status, body) = login(&app, tenant, enforced, LEAKED.0).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["mfa_required"], true, "{body}");
+    assert!(
+        body["methods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|method| method == "email_code")),
+        "{body}"
+    );
+    assert_eq!(body["password_change_advised"], true, "{body}");
+
+    // When email codes do not count as a second step, the same person must enroll a second factor
+    // first, and the advice still accompanies the enrollment challenge.
+    let strict_app = moved_with(&env, |b| {
+        b.sign_in_rules(SignInRules {
+            email_code_counts: false,
+            ..SignInRules::default()
+        })
+    })
+    .await;
+    let (status, body) = login(&strict_app, tenant, enforced, LEAKED.0).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(body["mfa_enrollment_required"], true, "{body}");
+    assert_eq!(body["password_change_advised"], true, "{body}");
+}
+
+#[tokio::test]
+async fn a_breach_list_that_does_not_answer_never_blocks_a_sign_in() {
+    /// A project's own checker whose backend is down.
+    struct Unreachable;
+    impl BreachChecker for Unreachable {
+        async fn lookup(&self, _password: &SecretString) -> Result<BreachLookup, AuthError> {
+            Err(AuthError::StoreUnavailable("connection refused".to_owned()))
+        }
+        fn list_kind(&self) -> BreachListKind {
+            BreachListKind::Production
+        }
+    }
+    let env = TestEnv::start().await;
+    let tenant = env.tenant("tenant-a").await;
+    env.alice(tenant).await;
+    let app = env.app_with(|b| {
+        b.password_gate(PasswordGate::new(
+            Arc::from(DynBreachChecker::new_box(Unreachable)),
+            WeakPasswordList::builtin(),
+        ))
+    });
+    let (status, body) = login(&app, tenant, ALICE, crate::support::PASSWORD).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.get("password_change_advised").is_none(), "{body}");
+}
+
+/// A closed account answers like an unknown login and keeps its old hash.
+#[tokio::test]
+async fn a_closed_account_stays_closed_for_the_right_old_password() {
+    let env = TestEnv::start().await;
+    let app = moved(&env).await;
+    let tenant = env.tenant("tenant-a").await;
+    let user = person(&env, tenant, ALICE, mark_imported_hash(ARGON_64M), false).await;
+    env.execute_as_tenant(
+        tenant,
+        sqlx::query("UPDATE membership SET status = 'suspended' WHERE person_id = $1").bind(user),
+    )
+    .await
+    .unwrap();
+    let unknown = login(&app, tenant, "nobody@example.test", OLD).await;
+    assert_eq!(unknown.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(login(&app, tenant, ALICE, OLD).await, unknown);
+    assert_eq!(stored(&env, tenant, ALICE).await, (imported(ARGON_64M), 1));
+}
+
+/// People moved from an older system with an unproved email (`awaits_proof`) must prove the
+/// mailbox together with their old password before a session opens, and signup address validation
+/// signals `older_account: true` so the UI can offer either signing in or creating a new account.
+#[tokio::test]
+async fn an_unproved_imported_address_requires_old_password_and_code_together() {
+    let env = TestEnv::start().await;
+    let app = moved(&env).await;
+    let tenant = env.tenant("acme").await;
+    let now = env.clock.now();
+    let import_key = ImportKey::new(&SecretString::new("import-salt-test")).unwrap();
+
+    let unproved_email = "unproved@example.test";
+    let waiting_email = "waiting@example.test";
+    let make_waiting = |addr: &str| ImportedPerson {
+        id: Uuid::now_v7(),
+        state: ImportedState::Active,
+        display_name: None,
+        locale: Some("en".to_owned()),
+        created_at: now,
+        contacts: vec![ImportedContact {
+            contact: Email::parse(addr).unwrap().into(),
+            standing: Standing::Typed,
+        }],
+        password: ImportedPassword::from_hash(ARGON_64M),
+        password_version: Some(1),
+        memberships: vec![ImportedMembership {
+            tenant_id: tenant,
+            suspended: false,
+            requires_second_factor: false,
+            roles: Vec::new(),
+        }],
+        consents: Vec::new(),
+        left_out: Vec::new(),
+    };
+    let first = make_waiting(unproved_email);
+    let second = make_waiting(waiting_email);
+    env.pg
+        .import_people(&import_key, &[first.clone(), second], now)
+        .await
+        .unwrap();
+
+    // 1. Wrong password answers 401 invalid_credentials without sending any mail.
+    let (status, body) = login(&app, tenant, unproved_email, "wrong-password").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "invalid_credentials");
+    assert!(letters_to(&env, unproved_email).await.is_empty());
+
+    // 2. Right old password opens no session yet: sends a verification code and returns 403
+    // `address_proof_required` with `challenge_id`.
+    let (status, headers, body) = send_json(
+        &app,
+        "POST",
+        "/v1/auth/login",
+        &[],
+        json!({ "tenant_id": tenant, "identifier": unproved_email, "password": OLD }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body["error"], "address_proof_required");
+    assert!(headers.get(SET_COOKIE).is_none());
+    assert!(body.get("access_token").is_none());
+    let challenge_id = body["challenge_id"].as_str().expect("challenge_id");
+    assert!(body["expires_in_secs"].as_u64().unwrap_or(0) > 0);
+    // Hash is not upgraded before the address is proved.
+    assert_eq!(
+        stored(&env, tenant, unproved_email).await,
+        (imported(ARGON_64M), 1)
+    );
+
+    // 3. Verify the code via the regular `/v1/auth/email-otp/verify` endpoint (`address_validation`).
+    let code = code_in(&letter_to(&env, unproved_email).await);
+    let (st, _, wrong_code) = send_json(
+        &app,
+        "POST",
+        "/v1/auth/email-otp/verify",
+        &[],
+        json!({
+            "challenge_id": challenge_id,
+            "purpose": "address_validation",
+            "code": "00000000",
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "{wrong_code}");
+
+    let (st, _, verified) = send_json(
+        &app,
+        "POST",
+        "/v1/auth/email-otp/verify",
+        &[],
+        json!({
+            "challenge_id": challenge_id,
+            "purpose": "address_validation",
+            "code": code,
+        }),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{verified}");
+    assert_eq!(verified["verified"], true);
+    assert!(verified["contact_id"].is_string());
+
+    let contacts = env.pg.contacts_of(first.id).await.unwrap();
+    assert_eq!(contacts.len(), 1);
+    assert_eq!(contacts[0].used_for, EntranceUse::SignIn);
+    assert!(contacts[0].verified_at.is_some() && contacts[0].is_primary);
+
+    // 4. Repeating the login with the same password opens a session and upgrades the old hash.
+    let (status, headers, body) = send_json(
+        &app,
+        "POST",
+        "/v1/auth/login",
+        &[],
+        json!({ "tenant_id": tenant, "identifier": unproved_email, "password": OLD }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["access_token"].is_string());
+    assert!(headers.get(SET_COOKIE).is_some());
+    let (upgraded, version) = stored(&env, tenant, unproved_email).await;
+    assert_eq!(version, 1);
+    assert!(upgraded.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
+
+    // 5. Signup address validation on `waiting_email` reports `older_account: true` alongside
+    // `address_proof`, whereas a brand-new address omits `older_account`.
+    let prove_via_signup = async |addr: &str| {
+        let (st, _, started) = send_json(
+            &app,
+            "POST",
+            "/v1/auth/email-otp/start",
+            &[],
+            json!({
+                "tenant_id": tenant,
+                "email": addr,
+                "purpose": "address_validation",
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{started}");
+        let code = code_in(&letter_to(&env, addr).await);
+        let (st, _, answer) = send_json(
+            &app,
+            "POST",
+            "/v1/auth/email-otp/verify",
+            &[],
+            json!({
+                "challenge_id": started["challenge_id"],
+                "purpose": "address_validation",
+                "code": code,
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{answer}");
+        answer
+    };
+    let brand_new = prove_via_signup("brandnew@example.test").await;
+    assert_eq!(brand_new["existing_account"], false);
+    assert!(brand_new.get("older_account").is_none(), "{brand_new}");
+    assert!(brand_new["address_proof"].is_string());
+
+    let waiting_ans = prove_via_signup(waiting_email).await;
+    assert_eq!(waiting_ans["existing_account"], false);
+    assert_eq!(waiting_ans["older_account"], true, "{waiting_ans}");
+    let proof_token = waiting_ans["address_proof"]
+        .as_str()
+        .expect("address_proof");
+
+    // 6. If the mailbox owner chooses "new account" instead of the older password, creating the
+    // new verified person claims the address so the older `awaits_proof` account can no longer
+    // sign in via that email.
+    let mut tx = env.pg.db().identity_write().await.unwrap();
+    let proved = redeem_address_proof(&mut tx, tenant, proof_token, now)
+        .await
+        .unwrap();
+    let newcomer = NewPerson {
+        contacts: vec![NewContact::proved(proved)],
+        ..NewPerson::default()
+    };
+    let membership = NewMembership {
+        tenant_id: tenant,
+        requires_second_factor: false,
+        role: None,
+    };
+    create_member(&mut tx, newcomer, membership, now)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let (status, body) = login(&app, tenant, waiting_email, OLD).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(body["error"], "invalid_credentials");
+}
+
+#[tokio::test]
+async fn another_site_cannot_upgrade_an_imported_password() {
+    let env = TestEnv::start().await;
+    let a = env.tenant("a").await;
+    let b = env.tenant("b").await;
+    let app = moved_with(&env, |builder| builder.sites(super::sites::two_sites(a, b))).await;
+    person(&env, a, ALICE, Some(imported(SHORT.1)), false).await;
+    let attempt = async |host: &str| {
+        send_json(
+            &app,
+            "POST",
+            "/v1/auth/login",
+            &[("host", host)],
+            serde_json::json!({"tenant_id": a, "identifier": ALICE, "password": SHORT.0}),
+        )
+        .await
+        .0
+    };
+    assert_eq!(attempt("b.example").await, StatusCode::UNAUTHORIZED);
+    assert!(stored(&env, a, ALICE).await.0 == imported(SHORT.1));
+    assert_eq!(attempt("a.example").await, StatusCode::OK);
+    assert!(stored(&env, a, ALICE).await.0 != imported(SHORT.1));
+}
