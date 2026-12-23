@@ -294,7 +294,7 @@ Browsers supply the origin and host. For an in-process Tower test that sends `Or
 2. `POST .../v1/auth/email-otp/verify` with `challenge_id`, `purpose` (`address_validation`), and `code`. The answer has `address_proof`, or `existing_account: true` when the address already has an owner. Then offer to sign in. When an imported account from an older system waits under an unproved address, the answer carries `older_account: true` alongside `address_proof`: offer either signing in with the older password or creating a new account.
 3. Send `POST /riders` with JSON fields `address_proof`, `name`, `password` and `height_cm` (80 to 230). A 201 returns `person_id` and `height_cm`. Sign in separately in section 7.
 
-**Unproved addresses moved from an older system.** If a person signs in with `POST .../v1/auth/login` using an imported address that was never proved (`awaits_proof`) and gives the right password, the server opens no session yet: it sends a one-time code to that address and answers `403` with `error: "address_proof_required"` and `challenge_id`. A wrong password still answers `401 invalid_credentials` without sending mail. Show a code input screen, verify the code with `POST .../v1/auth/email-otp/verify` (`purpose: "address_validation"`), and then repeat `POST .../v1/auth/login` with the same password to open the session.
+**Unproved addresses moved from an older system.** If a person signs in with `POST .../v1/auth/login` using an imported address that was never proved (`awaits_proof`) and gives the right password, the server opens no session yet: it sends a one-time code to that address and answers `403` with `error: "address_proof_required"` and `challenge_id`. A wrong password still answers `401 invalid_credentials` without sending mail. Show a code input screen, verify the code with `POST .../v1/auth/email-otp/verify` (`purpose: "address_validation"`), and then repeat `POST .../v1/auth/login` with the same password. If the server responds with 202 and `mfa_required: true`, complete the second step in section 6 before using the session.
 
 **Starting a code in your own transaction.** If you call `start_address_validation` while saving a draft, drop the result on rollback. After commit, call `started.send_mail(sender, attempts, one_time).await?`. For background delivery, move the value from `if let Some(pending) = started.take_mail()` to the worker. The worker calls `pending.send(sender, attempts, one_time).await?`. Use the same attempt store and PostgreSQL store as the request. Implement `MailSender` for your transport. Keep the pending job intact until the worker is ready to send it.
 
@@ -701,6 +701,21 @@ Run `pedal serve` with the same company UUID, runtime logins and breach file as 
 2. `POST /auth/staff/v1/auth/mfa/email/start` with that `mfa_challenge_id`. Keep the returned `email_challenge_id`.
 3. `POST /auth/staff/v1/auth/mfa/complete` with both IDs as `mfa_challenge_id` and `email_challenge_id`, plus the emailed code as `email_code`. Expect 200 with `access_token` and `person_id` (full session fields in section 7).
 4. Send `GET /auth/staff/v1/auth/me` with `Authorization: Bearer <access_token>`. Expect 200 with `person.person_id` matching `person_id` from the previous response. Keep codes and tokens out of logs.
+
+### Email sign-in at several places
+
+Use one configured place per office. Start a fresh sign-in at each office and finish it there. Keep the two challenge IDs with the site that requested them. Each MFA email code belongs to that sign-in and place. Host aliases pointing to one place share its allowance. A site with no specific place uses the organization root.
+
+If the imported address was unverified, confirm it once before the first sign-in. That letter has its own purpose and does not satisfy MFA. With email as the required second factor, two consecutive visits to each of six places take one address letter and twelve MFA letters. With fresh counters and a correct code on each visit, the second round needs no delay.
+
+| Source for one email address | MFA sends per place | Unanswered MFA sends across all places |
+| --- | --- | --- |
+| Unrecognized device, by client IP | 3 in 15 minutes and 5 in 24 hours | 3 in 15 minutes and 5 in 24 hours |
+| Recognized device, by device ID | 5 in 15 minutes | 5 in 15 minutes |
+
+Redeeming a code releases one unanswered send for its original source. The send still counts at that place and against the person's 50 MFA letters in 24 hours across all devices. Address limits also apply across places, with 50 letters in 24 hours for recognized devices together and 50 for unrecognized devices together. Network request limits and failed verification counts still apply.
+
+On `429 rate_limited`, follow [the retry rules](refusals.md#email-delivery-and-verification). When upgrading from a build that issued codes without a sign-in binding, restart unfinished email sign-ins on the new build.
 
 ## 7. Protect your own routes
 

@@ -337,6 +337,13 @@ impl From<EmailOtpPurpose> for CodePurpose {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CodeClaim {
+    /// The issuing sign-in and its delivery scope. The two digests contain no raw identifiers.
+    EmailSecondStep {
+        sign_in_hash: String,
+        place: Uuid,
+        source_hash: String,
+        known_device: bool,
+    },
     /// The signed-in person owns this contact of theirs.
     Contact(Uuid),
     /// Somebody who is about to sign up owns this address.

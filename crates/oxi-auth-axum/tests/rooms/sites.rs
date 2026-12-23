@@ -472,6 +472,106 @@ pub(super) fn two_sites(a: uuid::Uuid, b: uuid::Uuid) -> Sites {
 }
 
 #[tokio::test]
+async fn mfa_mail_limits_follow_places_but_unanswered_sends_are_shared() {
+    use crate::support::{EnvOptions, LimitStore, code_in, letters_to};
+    use oxi_auth_core::sign_in::SignInRules;
+
+    let env = TestEnv::start_with(EnvOptions {
+        limits: LimitStore::PostgresOnly,
+        ..EnvOptions::default()
+    })
+    .await;
+    let tenant = env.tenant("staff").await;
+    env.alice(tenant).await;
+    let mut sites = Vec::new();
+    let hosts = ["a.example", "b.example", "c.example", "alias.example"];
+    let mut places = Vec::new();
+    for _ in 0..3 {
+        places.push(env.place(tenant, tenant, "office").await);
+    }
+    for (host, place) in hosts.iter().zip(places.iter().chain(&places[..1])) {
+        sites.push(
+            Site::new(&format!("https://{host}"))
+                .unwrap()
+                .of_place(tenant, *place),
+        );
+    }
+    let app = env.app_with(|b| {
+        b.sites(Sites::new(sites).unwrap())
+            .sign_in_rules(SignInRules::staff_admin())
+    });
+    let post = async |host: &str, path: &str, body: Value| {
+        send_json(&app, "POST", path, &[("host", host)], body).await
+    };
+    let login = async |host: &str| {
+        let (status, _, body) = post(
+            host,
+            "/v1/auth/login",
+            json!({
+                "tenant_id": tenant, "identifier": ALICE, "password": PASSWORD
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        body["mfa_challenge_id"].as_str().unwrap().to_owned()
+    };
+    let send = async |host: &str, id: &str| {
+        post(
+            host,
+            "/v1/auth/mfa/email/start",
+            json!({"mfa_challenge_id": id}),
+        )
+        .await
+    };
+    let a = login(hosts[0]).await;
+    let b = login(hosts[1]).await;
+    assert_eq!(send(hosts[1], &a).await.0, StatusCode::UNAUTHORIZED);
+    assert!(letters_to(&env, ALICE).await.is_empty());
+
+    let mut last = Value::Null;
+    for _ in 0..3 {
+        let (status, _, body) = send(hosts[0], &a).await;
+        assert_eq!(status, StatusCode::OK);
+        last = body["email_challenge_id"].clone();
+    }
+    // A different place cannot draw a fourth unconfirmed letter from this source.
+    // None of these refusals should consume a send at B.
+    for _ in 0..3 {
+        assert_eq!(send(hosts[1], &b).await.0, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let letters = letters_to(&env, ALICE).await;
+    assert_eq!(letters.len(), 3);
+    let complete = async |host: &str, id: &str| {
+        post(
+            host,
+            "/v1/auth/mfa/complete",
+            json!({
+                "mfa_challenge_id": id, "email_challenge_id": last,
+                "email_code": code_in(letters.last().unwrap())
+            }),
+        )
+        .await
+        .0
+    };
+    assert_eq!(complete(hosts[1], &a).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(complete(hosts[1], &b).await, StatusCode::UNAUTHORIZED);
+    // Even at the original place a different sign-in cannot use this code.
+    let alias = login(hosts[3]).await;
+    assert_eq!(complete(hosts[3], &alias).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(send(hosts[1], &b).await.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(complete(hosts[0], &a).await, StatusCode::OK);
+    // An alias shares the original place's spent quota even after successful delivery.
+    assert_eq!(
+        send(hosts[3], &alias).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(send(hosts[1], &b).await.0, StatusCode::OK);
+    let c = login(hosts[2]).await;
+    assert_eq!(send(hosts[2], &c).await.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(letters_to(&env, ALICE).await.len(), 4);
+}
+
+#[tokio::test]
 async fn another_site_refuses_the_session_before_any_room_uses_it() {
     let env = TestEnv::start().await;
     let a = env.tenant("a").await;

@@ -1093,6 +1093,170 @@ async fn mfa_challenge_enforces_person_and_membership_epochs_and_preserves_oidc_
     assert_eq!(err["error"], "invalid_mfa_challenge");
 }
 
+async fn password_mfa_challenge() -> (TestEnv, String, Uuid, Uuid) {
+    use crate::support::{EnvOptions, LimitStore};
+
+    let env = TestEnv::start_with(EnvOptions {
+        limits: LimitStore::PostgresOnly,
+        ..EnvOptions::default()
+    })
+    .await;
+    let tenant = env.tenant("northwind").await;
+    let member = env.member(tenant, ALICE, Some(PASSWORD), None, true).await;
+    let (status, _, step) = send_json(
+        &env.app,
+        "POST",
+        "/v1/auth/login",
+        &[],
+        json!({ "tenant_id": tenant, "identifier": ALICE, "password": PASSWORD }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let id = step["mfa_challenge_id"].as_str().unwrap().to_owned();
+    (env, id, tenant, member.person_id)
+}
+
+async fn request_mfa_email(env: &TestEnv, id: &str, expected_letters: usize) -> Value {
+    let (status, _, sent) = send_json(
+        &env.app,
+        "POST",
+        "/v1/auth/mfa/email/start",
+        &[],
+        json!({ "mfa_challenge_id": id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let letters = crate::support::letters_to(env, ALICE).await;
+    assert_eq!(letters.len(), expected_letters);
+    json!({
+        "mfa_challenge_id": id,
+        "email_challenge_id": sent["email_challenge_id"].as_str().unwrap(),
+        "email_code": code_in(letters.last().unwrap()),
+    })
+}
+
+#[tokio::test]
+async fn mfa_email_keeps_daily_person_and_address_caps_after_success() {
+    use oxi_auth_core::address_code::email_target_hash;
+    use oxi_auth_core::ports::AttemptStore;
+    use oxi_auth_core::rate_limit::{CountKey, Limit, Taken};
+
+    let (env, id, tenant, person) = password_mfa_challenge().await;
+    let attempts = env.state.attempts();
+    let hash = email_target_hash(&Email::parse(ALICE).unwrap());
+    let address_day = format!("email_code_day:{hash}");
+    let person_day = format!("mfa_mail_person_day:{person}");
+    let daily = Limit::from(RateLimitPolicy::email_code_day());
+    assert_eq!(daily.max, 50);
+    for name in [&address_day, &person_day] {
+        for used in 1..daily.max {
+            assert_eq!(
+                attempts.take(CountKey::recent(name), daily).await.unwrap(),
+                Taken::Allowed { used }
+            );
+        }
+    }
+    let last = request_mfa_email(&env, &id, 1).await;
+    let (status, _, _) = send_json(&env.app, "POST", "/v1/auth/mfa/complete", &[], last).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, step) = send_json(
+        &env.app,
+        "POST",
+        "/v1/auth/login",
+        &[],
+        json!({"tenant_id": tenant, "identifier": ALICE, "password": PASSWORD}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let send = async || {
+        send_json(
+            &env.app,
+            "POST",
+            "/v1/auth/mfa/email/start",
+            &[],
+            json!({"mfa_challenge_id": step["mfa_challenge_id"]}),
+        )
+        .await
+    };
+    for name in [&person_day, &address_day] {
+        let key = CountKey::recent(name);
+        assert!(matches!(
+            attempts.peek(key, daily).await.unwrap(),
+            Taken::Refused { .. }
+        ));
+        let (status, headers, _) = send().await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+        assert!(wait > 900 && wait <= 86_400);
+        assert_eq!(crate::support::letters_to(&env, ALICE).await.len(), 1);
+        // Restore just one slot to isolate the next constraint.
+        attempts.give_back(key).await.unwrap();
+    }
+    assert_eq!(send().await.0, StatusCode::OK);
+    assert_eq!(crate::support::letters_to(&env, ALICE).await.len(), 2);
+}
+
+#[tokio::test]
+async fn mfa_email_refused_resend_preserves_the_last_code_for_one_sign_in() {
+    let (env, id, ..) = password_mfa_challenge().await;
+    for count in 1..=2 {
+        request_mfa_email(&env, &id, count).await;
+    }
+    let last = request_mfa_email(&env, &id, 3).await;
+
+    let (status, headers, refusal) = send_json(
+        &env.app,
+        "POST",
+        "/v1/auth/mfa/email/start",
+        &[],
+        json!({ "mfa_challenge_id": id }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(refusal["error"] == "rate_limited");
+    let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!(wait > 0);
+    assert_eq!(crate::support::letters_to(&env, ALICE).await.len(), 3);
+
+    let complete = "/v1/auth/mfa/complete";
+    let (status, _, login) = send_json(&env.app, "POST", complete, &[], last.clone()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(login["access_token"].is_string());
+    let (status, _, replay) = send_json(&env.app, "POST", complete, &[], last).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(replay["error"] == "invalid_mfa_challenge");
+}
+
+#[tokio::test]
+async fn mfa_email_rejects_the_correct_code_after_five_failed_attempts() {
+    let (env, id, ..) = password_mfa_challenge().await;
+    let complete = "/v1/auth/mfa/complete";
+    // A fresh code must still work on its fifth attempt under the same MFA challenge.
+    for (letter, failures) in [(1, 5), (2, 4)] {
+        let correct = request_mfa_email(&env, &id, letter).await;
+        let mut wrong = correct.clone();
+        let code = correct["email_code"].as_str().unwrap();
+        let first = if code.starts_with('0') { '1' } else { '0' };
+        wrong["email_code"] = json!(format!("{first}{}", &code[1..]));
+
+        for _ in 0..failures {
+            let (status, _, refusal) =
+                send_json(&env.app, "POST", complete, &[], wrong.clone()).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert!(refusal["error"] == "invalid_email_otp");
+        }
+        let (status, _, answer) = send_json(&env.app, "POST", complete, &[], correct).await;
+        if failures == 5 {
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+            assert!(answer["error"] == "invalid_email_otp");
+        } else {
+            assert_eq!(status, StatusCode::OK);
+            assert!(answer["access_token"].is_string());
+        }
+    }
+}
+
 #[tokio::test]
 async fn mfa_email_start_and_complete_are_rate_limited_for_unknown_challenges() {
     let env = TestEnv::start().await;

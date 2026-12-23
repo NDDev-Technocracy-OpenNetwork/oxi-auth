@@ -692,6 +692,196 @@ async fn staff_admin_requires_separate_email_mfa_after_imported_address_proof() 
 }
 
 #[tokio::test]
+async fn staff_admin_address_resend_limit_preserves_the_code_and_leaves_mfa_available() {
+    use crate::support::{EnvOptions, LimitStore};
+
+    let env = TestEnv::start_with(EnvOptions {
+        limits: LimitStore::PostgresOnly,
+        ..EnvOptions::default()
+    })
+    .await;
+    let tenant = env.tenant("staff").await;
+    let app = moved_with(&env, |b| b.sign_in_rules(SignInRules::staff_admin())).await;
+    let now = env.clock.now();
+    let waiting = waiting_person(tenant, ALICE, now);
+    let person = waiting.id;
+    let key = ImportKey::new(&SecretString::new(Uuid::now_v7().to_string())).unwrap();
+    env.pg.import_people(&key, &[waiting], now).await.unwrap();
+    let login = async || {
+        send_json(
+            &app,
+            "POST",
+            "/v1/auth/login",
+            &[],
+            json!({"tenant_id": tenant, "identifier": ALICE, "password": OLD}),
+        )
+        .await
+    };
+    let mut last = Value::Null;
+    for _ in 0..5 {
+        let (status, _, body) = login().await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body["error"] == "address_proof_required");
+        last = body["challenge_id"].clone();
+    }
+    let (status, headers, body) = login().await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert!(body["error"] == "rate_limited");
+    assert!(body.get("challenge_id").is_none());
+    let wait: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((1..=900).contains(&wait));
+    let letters = letters_to(&env, ALICE).await;
+    assert_eq!(letters.len(), 5);
+    let proof = json!({
+        "challenge_id": last, "purpose": "address_validation",
+        "code": code_in(letters.last().unwrap())
+    });
+    for expected in [StatusCode::OK, StatusCode::UNAUTHORIZED] {
+        let (status, _, _) = send_json(
+            &app,
+            "POST",
+            "/v1/auth/email-otp/verify",
+            &[],
+            proof.clone(),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    assert!(env.pg.sessions_of(person, now).await.unwrap().is_empty());
+    let (status, _, step) = login().await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let (status, _, _) = send_json(
+        &app,
+        "POST",
+        "/v1/auth/mfa/email/start",
+        &[],
+        json!({"mfa_challenge_id": step["mfa_challenge_id"]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(letters_to(&env, ALICE).await.len(), 6);
+}
+
+#[tokio::test]
+async fn staff_admin_can_sign_in_twice_on_each_of_six_sites_after_address_proof() {
+    use std::collections::HashSet;
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use oxi_auth_axum::{Site, Sites};
+
+    use crate::support::{EnvOptions, LimitStore, send_json_from};
+
+    let env = TestEnv::start_with(EnvOptions {
+        limits: LimitStore::PostgresOnly,
+        ..EnvOptions::default()
+    })
+    .await;
+    let tenant = env.tenant("staff").await;
+    let mut sites = Vec::new();
+    let mut hosts = Vec::new();
+    for index in 0..6 {
+        let place = env.place(tenant, tenant, "office").await;
+        let host = format!("office-{index}.example.test");
+        let site = Site::new(&format!("https://{host}")).unwrap();
+        sites.push(site.of_place(tenant, place));
+        hosts.push((host, place, None::<String>));
+    }
+    let app = moved_with(&env, |b| {
+        b.sites(Sites::new(sites).unwrap())
+            .sign_in_rules(SignInRules::staff_admin())
+    })
+    .await;
+    let now = env.clock.now();
+    let waiting = waiting_person(tenant, ALICE, now);
+    let person_id = waiting.id;
+    let key = ImportKey::new(&SecretString::new(Uuid::now_v7().to_string())).unwrap();
+    env.pg.import_people(&key, &[waiting], now).await.unwrap();
+
+    let peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1));
+    let post = async |path: &str, headers: &[(&str, &str)], body: Value| {
+        send_json_from(&app, "POST", path, peer, headers, body).await
+    };
+    let password = json!({ "tenant_id": tenant, "identifier": ALICE, "password": OLD });
+    let first = [("host", hosts[0].0.as_str())];
+    let (status, _, proof) = post("/v1/auth/login", &first, password.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(proof["error"] == "address_proof_required");
+    let letters = letters_to(&env, ALICE).await;
+    assert_eq!(letters.len(), 1);
+    let proof_id = proof["challenge_id"].as_str().unwrap();
+    let (status, _, verified) = post(
+        "/v1/auth/email-otp/verify",
+        &first,
+        json!({
+            "challenge_id": proof_id,
+            "purpose": "address_validation",
+            "code": code_in(&letters[0]),
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(verified["verified"] == true);
+    assert!(env.pg.sessions_of(person_id, now).await.unwrap().is_empty());
+
+    let mut challenges = HashSet::new();
+    let mut emails = HashSet::from([proof_id.to_owned()]);
+    for _ in 0..2 {
+        for (host, place, device) in &mut hosts {
+            let mut headers = vec![("host", host.as_str())];
+            if let Some(pair) = device.as_deref() {
+                headers.push((COOKIE.as_str(), pair));
+            }
+            let (status, _, step) = post("/v1/auth/login", &headers, password.clone()).await;
+            assert_eq!(status, StatusCode::ACCEPTED);
+            assert!(step["mfa_required"] == true);
+            assert!(step["methods"] == json!(["email_code"]));
+            let mfa_id = step["mfa_challenge_id"].as_str().unwrap();
+            assert!(challenges.insert(mfa_id.to_owned()));
+
+            let (status, _, started) = post(
+                "/v1/auth/mfa/email/start",
+                &headers,
+                json!({ "mfa_challenge_id": mfa_id }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let email_id = started["email_challenge_id"].as_str().unwrap();
+            assert!(emails.insert(email_id.to_owned()));
+            let letters = letters_to(&env, ALICE).await;
+            assert_eq!(letters.len(), emails.len());
+
+            let (status, response, signed) = post(
+                "/v1/auth/mfa/complete",
+                &headers,
+                json!({
+                    "mfa_challenge_id": mfa_id,
+                    "email_challenge_id": email_id,
+                    "email_code": code_in(letters.last().unwrap()),
+                }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK);
+            let pair = extract_named_cookie_pair(&response, DEVICE_COOKIE);
+            let bearer = format!("Bearer {}", signed["access_token"].as_str().unwrap());
+            let headers = [
+                ("host", host.as_str()),
+                (COOKIE.as_str(), pair.as_str()),
+                ("authorization", bearer.as_str()),
+            ];
+            let (status, _, me) =
+                send_json_from(&app, "GET", "/v1/auth/me", peer, &headers, Value::Null).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(me["subject"] == json!(person_id));
+            assert!(me["tenant_id"] == json!(tenant));
+            assert!(me["person"]["place_id"] == json!(*place));
+            assert!(me["session_id"] == signed["session_id"]);
+            *device = Some(pair);
+        }
+    }
+    assert_eq!(letters_to(&env, ALICE).await.len(), 13);
+}
+
+#[tokio::test]
 async fn another_site_cannot_upgrade_an_imported_password() {
     let env = TestEnv::start().await;
     let a = env.tenant("a").await;

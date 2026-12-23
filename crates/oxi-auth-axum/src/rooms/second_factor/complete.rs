@@ -15,7 +15,9 @@ use oxi_auth_core::dto::{
 };
 use oxi_auth_core::factors::EmailOtpPurpose;
 use oxi_auth_core::guessing::{GuessMethod, GuessSubject, reopen_unknown_devices};
-use oxi_auth_core::one_time::{self, CodeCandidate, CodeChannel, check_code_with};
+use oxi_auth_core::one_time::{
+    self, CodeCandidate, CodeChannel, CodeClaim, check_code_with, hash_code_id,
+};
 use oxi_auth_core::password::PasswordCheck;
 use oxi_auth_core::people::Member;
 use oxi_auth_core::ports::{
@@ -26,14 +28,17 @@ use oxi_auth_core::sign_in::{
     Decision, FirstStep, Proof, Proofs, SignInAttempt, Whereabouts, decide,
 };
 use oxi_auth_core::totp::{MfaChallengeRecord, RecoveryCodeSet, TotpSecret};
+use uuid::Uuid;
 
 use crate::error::HttpAuthError;
 use crate::extractors::{ClientDevice, OptionalPeerAddr, resolve_client_ip};
 use crate::rooms::shared::audit::record_audit_and_telemetry;
 use crate::rooms::shared::challenge::verify_challenge;
-use crate::rooms::shared::codes::{CODE_TTL, Letter};
+use crate::rooms::shared::codes::{CODE_TTL, Letter, confirm_delivery, second_step_claim};
 use crate::rooms::shared::dpop::{request_htu, verify_dpop_for_issuance};
-use crate::rooms::shared::issue::{SignIn, issue_interactive_session_response, whereabouts_of};
+use crate::rooms::shared::issue::{
+    PendingSignIn, SignIn, issue_interactive_session_response, whereabouts_of,
+};
 use crate::rooms::shared::limits::{
     GuessRequest, NetworkCheck, enforce_rate_limit, judged_by_failures,
 };
@@ -44,6 +49,22 @@ use crate::state::AuthRouterState;
 
 pub(super) const MFA_EMAIL_START_PATH: &str = "/v1/auth/mfa/email/start";
 const COMPLETE_PATH: &str = "/v1/auth/mfa/complete";
+
+async fn pending_at(
+    state: &AuthRouterState,
+    id: &str,
+    site: &Site,
+    now: DateTime<Utc>,
+) -> Result<(MfaChallengeRecord, Uuid), HttpAuthError> {
+    let pending = one_time::read::<_, PendingSignIn>(&*state.one_time, id, now)
+        .await?
+        .ok_or(AuthError::InvalidMfaChallenge)?;
+    let place = site.place_for(pending.challenge.tenant_id)?;
+    if pending.place_id.unwrap_or(pending.challenge.tenant_id) != place {
+        return Err(AuthError::InvalidMfaChallenge.into());
+    }
+    Ok((pending.challenge, place))
+}
 
 /// Send a second-step email code for an active challenge: `POST /v1/auth/mfa/email/start`.
 ///
@@ -104,13 +125,7 @@ pub(crate) async fn mfa_email_start(
         now,
     };
     judged_by_failures(&state, check, async {
-        let challenge =
-            one_time::read::<_, MfaChallengeRecord>(&*state.one_time, &req.mfa_challenge_id, now)
-                .await
-                .map_err(HttpAuthError::from)?
-                .ok_or_else(|| HttpAuthError::from(AuthError::InvalidMfaChallenge))?;
-
-        let place_id = site.place_for(challenge.tenant_id)?;
+        let (challenge, place_id) = pending_at(&state, &req.mfa_challenge_id, site, now).await?;
         let member = state
             .memberships
             .find_member(challenge.tenant_id, challenge.person_id)
@@ -161,7 +176,9 @@ pub(crate) async fn mfa_email_start(
             member: &member,
             place_id,
             purpose: EmailOtpPurpose::SecondStep,
-            claim: None,
+            claim: Some(second_step_claim(
+                &state, &challenge, place_id, &email, &device, &client_ip, now,
+            )?),
             language: req.language,
             letter: Letter::BeforeTheAnswer,
             device: &device,
@@ -279,13 +296,7 @@ pub(crate) async fn mfa_complete(
         now,
     };
     judged_by_failures(&state, check, async {
-        let challenge =
-            one_time::read::<_, MfaChallengeRecord>(&*state.one_time, &challenge_id, now)
-                .await
-                .map_err(HttpAuthError::from)?
-                .ok_or_else(|| HttpAuthError::from(AuthError::InvalidMfaChallenge))?;
-
-        site.place_for(challenge.tenant_id)?;
+        let (challenge, _) = pending_at(&state, &challenge_id, site, now).await?;
         let user = state
             .memberships
             .find_member(challenge.tenant_id, challenge.person_id)
@@ -628,6 +639,19 @@ async fn verify_submitted_factor(
                         {
                             return Err(AuthError::InvalidEmailOtp);
                         }
+                        let Some(CodeClaim::EmailSecondStep {
+                            sign_in_hash,
+                            place,
+                            ..
+                        }) = &stored.claim
+                        else {
+                            return Err(AuthError::InvalidEmailOtp);
+                        };
+                        if *place != site.place_for(challenge.tenant_id)?
+                            || *sign_in_hash != hash_code_id(&challenge.challenge_id)
+                        {
+                            return Err(AuthError::InvalidEmailOtp);
+                        }
                         Ok(())
                     },
                 )
@@ -638,6 +662,9 @@ async fn verify_submitted_factor(
                 Ok(checked)
             })
             .await?;
+            if let Some(claim) = &verified.claim {
+                confirm_delivery(state, claim).await?;
+            }
             record_audit_and_telemetry(
                 state,
                 AuthAuditEvent::new(
