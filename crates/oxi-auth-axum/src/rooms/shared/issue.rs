@@ -33,6 +33,32 @@ use crate::rooms::shared::audit::record_audit_and_telemetry;
 use crate::sites::Site;
 use crate::state::AuthRouterState;
 
+/// Store the resolved place alongside the original record without changing the public DTO.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(crate) struct PendingSignIn {
+    #[serde(flatten)]
+    pub(crate) challenge: MfaChallengeRecord,
+    #[serde(default)]
+    pub(crate) place_id: Option<Uuid>,
+}
+
+impl one_time::OneTimeRecord for PendingSignIn {
+    const KIND: &'static str = MfaChallengeRecord::KIND;
+
+    fn id_mut(&mut self) -> &mut String {
+        self.challenge.id_mut()
+    }
+    fn tenant_id(&self) -> Uuid {
+        self.challenge.tenant_id
+    }
+    fn person_id(&self) -> Option<Uuid> {
+        Some(self.challenge.person_id)
+    }
+    fn expires_at(&self) -> DateTime<Utc> {
+        self.challenge.expires_at
+    }
+}
+
 /// Everything a session is made from. Every way to sign in ends here.
 pub(crate) struct SignIn<'a> {
     pub(crate) member: &'a Member,
@@ -167,7 +193,11 @@ pub(crate) async fn second_step_response(
                 primary_amr: input.methods.clone(),
                 expires_at,
             };
-            one_time::put(&*state.one_time, record, input.now)
+            let pending = PendingSignIn {
+                place_id: Some(input.site.place_for(record.tenant_id)?),
+                challenge: record,
+            };
+            one_time::put(&*state.one_time, pending, input.now)
                 .await
                 .map_err(HttpAuthError::from)?;
 

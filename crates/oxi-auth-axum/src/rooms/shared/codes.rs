@@ -6,15 +6,16 @@ use chrono::{DateTime, Utc};
 pub(crate) use oxi_auth_core::address_code::{
     EMAIL_CODE_TTL as CODE_TTL, email_target_hash, new_email_challenge_id as new_challenge_id,
 };
-use oxi_auth_core::address_code::{build_code_mail, stranger_email_code_limits};
+use oxi_auth_core::address_code::{build_code_mail, ip_bucket_hash, stranger_email_code_limits};
 use oxi_auth_core::audit::{AuditEntry, AuditOutcome, AuthAuditAction, AuthAuditEvent};
 use oxi_auth_core::contact::Email;
 use oxi_auth_core::device::DeviceLevel;
 use oxi_auth_core::factors::{EmailOtpPurpose, generate_email_otp};
 use oxi_auth_core::mail::{Language, MailKind, MailPlace, MailSender};
 use oxi_auth_core::one_time::{CODE_ATTEMPTS, CodeChannel, CodeClaim, OneTimeCode, hash_code_id};
-use oxi_auth_core::ports::{OneTimeStore, PlaceStore};
-use oxi_auth_core::rate_limit::RateLimitPolicy;
+use oxi_auth_core::ports::{AttemptStore, OneTimeStore, PlaceStore};
+use oxi_auth_core::rate_limit::{CountKey, RateLimitPolicy};
+use oxi_auth_core::secret::domain_hash_hex;
 use oxi_auth_core::{AuthError, AuthResult};
 use uuid::Uuid;
 
@@ -34,8 +35,7 @@ pub(crate) enum Letter {
     None,
 }
 
-/// A code to be sent. Every room that sends one goes through here, so all of them share one count
-/// of letters.
+/// A code to be sent. Public requests and password-backed second steps have different scopes.
 pub(crate) struct CodeOrder<'a> {
     pub(crate) tenant_id: Uuid,
     /// The place whose name the letter comes in.
@@ -161,6 +161,19 @@ impl CodeOrder<'_> {
     /// isolated quota, and each unknown network is capped per 15 minutes and per day before
     /// touching the shared daily cap for unknown devices.
     async fn limit(&self, state: &AuthRouterState, email_hash: &str) -> Result<(), HttpAuthError> {
+        if let (
+            Some(person),
+            Some(CodeClaim::EmailSecondStep {
+                source_hash,
+                known_device,
+                ..
+            }),
+        ) = (self.person_id, &self.claim)
+        {
+            return self
+                .limit_second_step(state, person, email_hash, source_hash, *known_device)
+                .await;
+        }
         let known_device = match (self.person_id, self.device) {
             (Some(person), Some(device)) => {
                 device.recognise(state, person, DeviceLevel::FirstStep, self.now)?
@@ -206,6 +219,116 @@ impl CodeOrder<'_> {
         }
         Ok(())
     }
+
+    /// A completed step still counts against its place, the person and the daily address budget.
+    /// Switching places cannot multiply the number of unanswered requests from one source.
+    async fn limit_second_step(
+        &self,
+        state: &AuthRouterState,
+        person: Uuid,
+        email_hash: &str,
+        source: &str,
+        known: bool,
+    ) -> Result<(), HttpAuthError> {
+        let place = self.place_id;
+        let tenant = self.tenant_id;
+        let burst = if known {
+            RateLimitPolicy::email_code_known_device()
+        } else {
+            RateLimitPolicy::email_code_network()
+        };
+        let mut limits = vec![(format!("mfa_mail_place:{tenant}:{place}:{source}"), burst)];
+        if !known {
+            limits.push((
+                format!("mfa_mail_place_day:{tenant}:{place}:{source}"),
+                RateLimitPolicy::email_code_network_day(),
+            ));
+        }
+        limits.push((format!("mfa_mail_pending:{source}"), burst));
+        if !known {
+            limits.push((
+                format!("mfa_mail_pending_day:{source}"),
+                RateLimitPolicy::email_code_network_day(),
+            ));
+        }
+        limits.push((
+            format!("mfa_mail_person_day:{person}"),
+            RateLimitPolicy::email_code_day(),
+        ));
+        limits.push(if known {
+            (
+                format!("email_code_known_day:{email_hash}"),
+                RateLimitPolicy::email_code_known_day(),
+            )
+        } else {
+            (
+                format!("email_code_day:{email_hash}"),
+                RateLimitPolicy::email_code_day(),
+            )
+        });
+        for (bucket, policy) in limits {
+            enforce_rate_limit(
+                state,
+                &bucket,
+                policy,
+                Some(tenant),
+                self.route_template,
+                self.now,
+            )
+            .await?;
+        }
+        Ok(())
+    }
+}
+
+/// Only called after the first step was proved and the server chose the recipient and place.
+pub(crate) fn second_step_claim(
+    state: &AuthRouterState,
+    challenge: &oxi_auth_core::totp::MfaChallengeRecord,
+    place: Uuid,
+    email: &Email,
+    device: &ClientDevice,
+    client_ip: &str,
+    now: DateTime<Utc>,
+) -> AuthResult<CodeClaim> {
+    let known = device.recognise(state, challenge.person_id, DeviceLevel::FirstStep, now)?;
+    let source = match known {
+        Some(id) => format!("device:{id}"),
+        None => format!("network:{}", ip_bucket_hash(client_ip)),
+    };
+    Ok(CodeClaim::EmailSecondStep {
+        sign_in_hash: hash_code_id(&challenge.challenge_id),
+        place,
+        source_hash: domain_hash_hex(
+            "oxi-auth.mfa-mail-source.v1",
+            format!("{}:{source}", email_target_hash(email)).as_bytes(),
+        ),
+        known_device: known.is_some(),
+    })
+}
+
+/// Only the single winner of code verification can release the original unanswered slot.
+pub(crate) async fn confirm_delivery(state: &AuthRouterState, claim: &CodeClaim) -> AuthResult<()> {
+    if let CodeClaim::EmailSecondStep {
+        source_hash,
+        known_device,
+        ..
+    } = claim
+    {
+        state
+            .attempts
+            .give_back(CountKey::recent(&format!("mfa_mail_pending:{source_hash}")))
+            .await?;
+        if !known_device {
+            state
+                .attempts
+                .give_back(CountKey::recent(&format!(
+                    "mfa_mail_pending_day:{source_hash}"
+                )))
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 /// A letter comes from the place of the site: its sender, its texts and its language.
