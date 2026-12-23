@@ -2906,9 +2906,9 @@ mod tests {
                     }
                 }
                 None => {
-                    if doc_spec.env_cell != "нет" {
+                    if doc_spec.env_cell != "none" {
                         return Err(format!(
-                            "{table_name} {flag}: env cell `{}` must be `нет` because clap has no env var",
+                            "{table_name} {flag}: env cell `{}` must be `none` because clap has no env var",
                             doc_spec.env_cell
                         ));
                     }
@@ -3002,39 +3002,38 @@ mod tests {
                 continue;
             }
             if cols.len() >= 4
-                && cols[0] == "Флаг CLI"
-                && cols[1] == "Переменная окружения"
-                && cols[2] == "По умолчанию"
+                && cols[0] == "CLI flag"
+                && cols[1] == "Environment variable"
+                && cols[2] == "Default"
             {
                 current = TableKind::RootFlags;
                 continue;
             }
             if cols.len() >= 4
-                && cols[0] == "Флаг CLI (`migrate`)"
-                && cols[1] == "Переменная окружения"
-                && cols[2] == "По умолчанию"
+                && cols[0] == "CLI flag (`migrate`)"
+                && cols[1] == "Environment variable"
+                && cols[2] == "Default"
             {
                 current = TableKind::MigrateFlags;
                 continue;
             }
             if cols.len() >= 4
-                && cols[0] == "Флаг CLI (`import-people`)"
-                && cols[1] == "Переменная окружения"
-                && cols[2] == "По умолчанию"
+                && cols[0] == "CLI flag (`import-people`)"
+                && cols[1] == "Environment variable"
+                && cols[2] == "Default"
             {
                 current = TableKind::ImportFlags;
                 continue;
             }
             if cols.len() >= 4
-                && cols[0] == "Флаг CLI (`import-people rollback`)"
-                && cols[1] == "Переменная окружения"
-                && cols[2] == "По умолчанию"
+                && cols[0] == "CLI flag (`import-people rollback`)"
+                && cols[1] == "Environment variable"
+                && cols[2] == "Default"
             {
                 current = TableKind::ImportRollbackFlags;
                 continue;
             }
-            if cols.len() >= 2 && cols[0] == "Подкоманда" && cols[1] == "Назначение"
-            {
+            if cols.len() >= 2 && cols[0] == "Subcommand" && cols[1] == "Purpose" {
                 current = TableKind::Subcommands;
                 continue;
             }
@@ -3200,7 +3199,7 @@ mod tests {
         // 3. Unknown phantom flag.
         let extra_flag = doc.replacen(
             "| `--bind` | `OXI_AUTH_BIND` | `127.0.0.1:8085` |",
-            "| `--nonexistent-flag` | нет | нет | ghost |\n| `--bind` | `OXI_AUTH_BIND` | `127.0.0.1:8085` |",
+            "| `--nonexistent-flag` | none | none | ghost |\n| `--bind` | `OXI_AUTH_BIND` | `127.0.0.1:8085` |",
             1,
         );
         let err =

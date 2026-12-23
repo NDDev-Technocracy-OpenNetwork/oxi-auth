@@ -1,195 +1,195 @@
-# Руководство оператора `oxi-auth`
+# `oxi-auth` operator guide
 
-Практический runbook для запуска, обновления ключей, диагностики деградации и восстановления `oxi-auth-server` в эксплуатации.
+This runbook covers startup, key rotation, diagnosis of degraded service and recovery of `oxi-auth-server` in production.
 
-Связанные документы:
-- [docs/events.md](events.md) (контракт всех имён событий технического журнала)
-- [docs/connect.md](connect.md) (подключение модуля к проекту)
-- [docs/import.md](import.md) (универсальный перенос людей, паролей и сессий из старого проекта, `--dry-run`, отчёт и откат)
-- [crates/oxi-auth-journal/README.md](../crates/oxi-auth-journal/README.md) (устройство S3-журнала стираний)
-- [crates/oxi-auth-providers/src/breached/README.md](../crates/oxi-auth-providers/src/breached/README.md) (сбор и проверка файла слитых паролей)
-- [README.md](../README.md) (обзор архитектуры и крейтов)
+Related documentation
+- [docs/events.md](events.md) defines the contract for all technical log event names.
+- [docs/connect.md](connect.md) explains how to integrate the module into a project.
+- [docs/import.md](import.md) covers importing people, passwords and sessions from an existing project, `--dry-run`, reporting and rollback.
+- [crates/oxi-auth-journal/README.md](../crates/oxi-auth-journal/README.md) describes the S3 erasure journal.
+- [crates/oxi-auth-providers/src/breached/README.md](../crates/oxi-auth-providers/src/breached/README.md) explains how to build and verify the breached-password file.
+- [README.md](../README.md) gives an overview of the architecture and crates.
 
 ---
 
-## 1. Запуск и флаги `oxi-auth-server`
+## 1. Starting `oxi-auth-server` and configuring its flags
 
-Standalone-сервер запускается по принципу fail-closed: если отсутствует обязательный секрет, не пройдена проверка схемы/прав PostgreSQL или значение флага выходит за допустимые границы, процесс завершается с ошибкой и событием `server_failed`.
+The standalone server fails closed on startup. If a required secret is missing, PostgreSQL schema or permission checks fail, or a flag value is outside the allowed range, the process exits with an error and emits `server_failed`.
 
-### Обязательные параметры для запуска HTTP-сервера
+### Required HTTP server settings
 
-Для каждой установки задайте `OXI_AUTH_DEPLOYMENT_REALM` и не меняйте его после запуска. В `OXI_AUTH_ISSUER` укажите издателя пропусков, в `OXI_AUTH_AUDIENCE` укажите получателя. Сервер также проверяет следующие настройки.
+Set `OXI_AUTH_DEPLOYMENT_REALM` for each installation and keep it unchanged after startup. Set `OXI_AUTH_ISSUER` to the token issuer and `OXI_AUTH_AUDIENCE` to the intended recipient. The server also checks the following settings.
 
-1. **База данных PostgreSQL 19:** `OXI_AUTH_DATABASE_URL` (роль tenant-режима) и `OXI_AUTH_IDENTITY_DATABASE_URL` (роль identity-режима). Переключение на один общий логин возможно только явным флагом `--shared-login` (ослабляет изоляцию при SQL-инъекции, нужно только встроенным проектам с общей транзакцией).
-2. **Файл ключей (`OXI_AUTH_KEYRING_FILE`):** JSON-файл из SOPS в tmpfs с секциями `access_jwt`, `id_jwt`, `sealing_keys` и `refresh_keys`.
-3. **Соль псевдонимов (`OXI_AUTH_PSEUDONYM_SALT_FILE`):** файл со строкой длиной не менее 16 символов. Соль задаётся один раз для окружения и не меняется.
-4. **Файл слитых паролей (`OXI_AUTH_BREACH_FILE`):** локальный бинарный файл, собранный командой `oxi-auth-server breach-file collect` (нулевой сетевой egress при проверке паролей). Если подсунуть тестовый список, сервер выдаст предупреждение `breach_test_list`, а `/readyz` вернёт `"breached_passwords": "test_list"`. В продакшене тестовый список запрещён.
+1. **PostgreSQL 19 database.** Use `OXI_AUTH_DATABASE_URL` for the tenant role and `OXI_AUTH_IDENTITY_DATABASE_URL` for the identity role. Using a single shared login requires the explicit `--shared-login` flag. This reduces isolation in the event of SQL injection and is needed only by embedded projects that share a transaction.
+2. **Key file (`OXI_AUTH_KEYRING_FILE`).** Supply a JSON file from SOPS on tmpfs with `access_jwt`, `id_jwt`, `sealing_keys` and `refresh_keys` sections.
+3. **Pseudonym salt (`OXI_AUTH_PSEUDONYM_SALT_FILE`).** Supply a file containing a string of at least 16 characters. Set the salt once per environment and never change it.
+4. **Breached-password file (`OXI_AUTH_BREACH_FILE`).** Use a local binary file built with `oxi-auth-server breach-file collect`. Password checks make no outbound network requests. If given a test list, the server emits the `breach_test_list` warning and `/readyz` returns `"breached_passwords": "test_list"`. Never use a test list in production.
 
-### Полный справочник флагов и переменных окружения (`ServerConfig`)
+### Complete flag and environment variable reference (`ServerConfig`)
 
-#### Сеть, прокси и HTTP-таймауты
+#### Network, proxies and HTTP timeouts
 
-| Флаг CLI | Переменная окружения | По умолчанию | Назначение и ограничения |
+| CLI flag | Environment variable | Default | Purpose and constraints |
 | --- | --- | --- | --- |
-| `--bind` | `OXI_AUTH_BIND` | `127.0.0.1:8085` | Адрес и порт HTTP-слушателя (по умолчанию только loopback). |
-| `--trusted-proxies` | `OXI_AUTH_TRUSTED_PROXIES` | пусто | Список IP/CIDR доверенных обратных прокси через запятую, которым разрешено передавать `X-Forwarded-For`. Если список пуст за прокси, все клиенты делят один лимит попыток (предупреждение `trusted_proxies_empty`). |
-| `--trusted-origins` | `OXI_AUTH_TRUSTED_ORIGINS` | пусто | Разрешённые origin вида `https://host[:port]`, если фронтенд и auth-сервер живут на разных адресах. |
-| `--trusted-networks` | `OXI_AUTH_TRUSTED_NETWORKS` | пусто | Список IP/CIDR доверенных сетей проекта через запятую (объединяется с сетями каждой организации при проверке `only_from_trusted`). |
-| `--trusted-computer-idle-days` | `OXI_AUTH_TRUSTED_COMPUTER_IDLE_DAYS` | нет | Срок неактивности доверенного компьютера в днях (`1..=3650`), после которого фоновая задача автоматически отзывает его и пишет запись `auth.trusted_computer_revoked` (`actor = system`, `reason = idle_expired`) в `audit_log`. Без настройки автоотзыв выключен. |
-| `--public-base-url` | `OXI_AUTH_PUBLIC_BASE_URL` | значение `--issuer` | Публичный базовый URL для проверки BFF `htu` и адреса сайта по умолчанию. |
-| `--header-read-timeout-secs` | `OXI_AUTH_HEADER_READ_TIMEOUT_SECS` | `10` | Максимум секунд на получение заголовков HTTP-запроса (`1..=60`, защита от Slowloris). На тело активного запроса и простой keep-alive действует отдельный минимум `30` секунд. |
+| `--bind` | `OXI_AUTH_BIND` | `127.0.0.1:8085` | HTTP listener address and port. The default listens only on loopback. |
+| `--trusted-proxies` | `OXI_AUTH_TRUSTED_PROXIES` | empty | Comma-separated list of trusted reverse proxy IPs or CIDRs allowed to forward `X-Forwarded-For`. If the list is empty behind a proxy, all clients share one attempt limit and the server warns with `trusted_proxies_empty`. |
+| `--trusted-origins` | `OXI_AUTH_TRUSTED_ORIGINS` | empty | Allowed origins of the form `https://host[:port]` when the frontend and authentication server use different addresses. |
+| `--trusted-networks` | `OXI_AUTH_TRUSTED_NETWORKS` | empty | Comma-separated list of trusted project network IPs or CIDRs. The server combines these with each organization's networks when checking `only_from_trusted`. |
+| `--trusted-computer-idle-days` | `OXI_AUTH_TRUSTED_COMPUTER_IDLE_DAYS` | none | Idle period in days for a trusted computer (`1..=3650`). After this period the background job automatically revokes trust and records `auth.trusted_computer_revoked` with `actor = system` and `reason = idle_expired` in `audit_log`. Automatic revocation is disabled if unset. |
+| `--public-base-url` | `OXI_AUTH_PUBLIC_BASE_URL` | value of `--issuer` | Public base URL used to check the BFF `htu` and determine the default site address. |
+| `--header-read-timeout-secs` | `OXI_AUTH_HEADER_READ_TIMEOUT_SECS` | `10` | Maximum seconds to receive HTTP request headers (`1..=60`, to protect against Slowloris). Active request bodies and idle keep-alive connections have a separate minimum of `30` seconds. |
 
-#### Идентификация сервиса, токены и TTL
+#### Service identity, tokens and lifetimes
 
-| Флаг CLI | Переменная окружения | По умолчанию | Назначение и ограничения |
+| CLI flag | Environment variable | Default | Purpose and constraints |
 | --- | --- | --- | --- |
-| `--service-name` | `OXI_AUTH_SERVICE_NAME` | `oxi-auth` | Псевдоним сервиса в `/healthz` и телеметрии (`[a-z0-9][a-z0-9._-]{0,63}`). |
-| `--deployment-realm` | `OXI_AUTH_DEPLOYMENT_REALM` | нет (обязательно) | Глобальный флаг (принимается и подкомандой `rewrap-secrets`). Непустой контекст окружения без крайних пробелов и управляющих символов; входит в HKDF и AAD шифрования секретов на диске. |
-| `--residency` | `OXI_AUTH_RESIDENCY` | `gdpr` | Профиль комплаенса: `none`, `gdpr`, `kz-pd-strict`, `ru-fz152-strict`. В строгих профилях свободный текст логов заменяется на `[REDACTED_FREE_TEXT]`, а Resend и внешний OTLP без явного периметра запрещены. |
-| `--deployment-slot` | `OXI_AUTH_DEPLOYMENT_SLOT` | нет | Слот выкладки для телеметрии: `blue`, `green`, `canary`, `primary`, `worker`, `local`. |
-| `--release-digest` | `OXI_AUTH_RELEASE_DIGEST` | нет | Неизменяемый дайджест релиза (например `sha256:...`). |
-| `--issuer` | `OXI_AUTH_ISSUER` | нет (обязательно) | Значение `iss` в выпускаемых JWT. |
-| `--audience` | `OXI_AUTH_AUDIENCE` | нет (обязательно) | Значение `aud` в access-токенах. |
-| `--access-token-cookie` | `OXI_AUTH_ACCESS_TOKEN_COOKIE` | нет | Опциональное имя `__Host-`-cookie (`HttpOnly; SameSite=Lax; Secure; Path=/`) для браузерного транспорта Bearer-токена. При входе, обмене или обновлении с DPoP сервер очищает эту cookie, возвращает access-токен в теле ответа и ставит refresh cookie. Включает единый fail-closed расчёт худшего случая бюджета браузерной cookie `<= 4096 B` (учитывая `cookie_name`, `issuer`, `audience`, `kid`, `alg`, `amr`, `membership_ver = u64::MAX`, DPoP `cnf.jkt` и лимит `client_id`) на старте, в `doctor` и при `SIGHUP`: `EdDSA` и компактный `ML-DSA-44` допустимы, переполняющий `ML-DSA-44` и любой `ML-DSA-65` отклоняются (`ML-DSA-65` разрешён только для заголовков `Authorization: Bearer` / `DPoP`). |
-| `--access-ttl-secs` | `OXI_AUTH_ACCESS_TTL_SECS` | `900` | Время жизни access-токена в секундах (строго `60..=3600`, выход за пределы отклоняется на старте). |
-| `--refresh-idle-ttl-secs` | `OXI_AUTH_REFRESH_IDLE_TTL_SECS` | `604800` (7 сут) | Таймаут неактивности сессии в секундах (строго `300..=31536000`, не больше `--refresh-absolute-ttl-secs`; время жизни cookie берётся как минимум из `idle` и `absolute`). |
-| `--refresh-absolute-ttl-secs` | `OXI_AUTH_REFRESH_ABSOLUTE_TTL_SECS` | `2592000` (30 сут) | Абсолютное время жизни сессии в секундах (строго `3600..=31536000`). |
-| `--rp-id` | `OXI_AUTH_RP_ID` | `localhost` | WebAuthn Relying Party ID (домен для Passkeys). |
-| `--rp-origin` | `OXI_AUTH_RP_ORIGIN` | значение `--public-base-url` / `--issuer` | WebAuthn Relying Party Origin URL. |
+| `--service-name` | `OXI_AUTH_SERVICE_NAME` | `oxi-auth` | Service alias in `/healthz` and telemetry (`[a-z0-9][a-z0-9._-]{0,63}`). |
+| `--deployment-realm` | `OXI_AUTH_DEPLOYMENT_REALM` | none (required) | Global flag, also accepted by `rewrap-secrets`. A nonempty environment context without leading or trailing whitespace or control characters. It is included in HKDF and the AAD for encrypting secrets at rest. |
+| `--residency` | `OXI_AUTH_RESIDENCY` | `gdpr` | The compliance profile can be `none`, `gdpr`, `kz-pd-strict` or `ru-fz152-strict`. Strict profiles replace free-form log text with `[REDACTED_FREE_TEXT]` and prohibit Resend and external OTLP without an explicit perimeter. |
+| `--deployment-slot` | `OXI_AUTH_DEPLOYMENT_SLOT` | none | Deployment slot for telemetry. Choose `blue`, `green`, `canary`, `primary`, `worker` or `local`. |
+| `--release-digest` | `OXI_AUTH_RELEASE_DIGEST` | none | Immutable release digest, for example `sha256:...`. |
+| `--issuer` | `OXI_AUTH_ISSUER` | none (required) | Value of `iss` in issued JWTs. |
+| `--audience` | `OXI_AUTH_AUDIENCE` | none (required) | Value of `aud` in access tokens. |
+| `--access-token-cookie` | `OXI_AUTH_ACCESS_TOKEN_COOKIE` | none | Optional name of a `__Host-` cookie (`HttpOnly; SameSite=Lax; Secure; Path=/`) for browser transport of Bearer tokens. On sign-in, exchange or refresh with DPoP, the server clears this cookie, returns the access token in the response body and sets the refresh cookie. Enables a single fail-closed worst-case browser cookie budget check of `<= 4096 B`, accounting for `cookie_name`, `issuer`, `audience`, `kid`, `alg`, `amr`, `membership_ver = u64::MAX`, DPoP `cnf.jkt` and the `client_id` limit. The check runs at startup, in `doctor` and on `SIGHUP`. `EdDSA` and compact `ML-DSA-44` are allowed. An oversized `ML-DSA-44` and any `ML-DSA-65` are rejected. `ML-DSA-65` is allowed only with the `Authorization: Bearer` or `DPoP` headers. |
+| `--access-ttl-secs` | `OXI_AUTH_ACCESS_TTL_SECS` | `900` | Access token lifetime in seconds. The server enforces `60..=3600` and rejects out-of-range values at startup. |
+| `--refresh-idle-ttl-secs` | `OXI_AUTH_REFRESH_IDLE_TTL_SECS` | `604800` (7 days) | Session idle timeout in seconds. The server enforces `300..=31536000` and a maximum of `--refresh-absolute-ttl-secs`. The cookie lifetime is the smaller of `idle` and `absolute`. |
+| `--refresh-absolute-ttl-secs` | `OXI_AUTH_REFRESH_ABSOLUTE_TTL_SECS` | `2592000` (30 days) | Absolute session lifetime in seconds, strictly `3600..=31536000`. |
+| `--rp-id` | `OXI_AUTH_RP_ID` | `localhost` | WebAuthn Relying Party ID (the domain for passkeys). |
+| `--rp-origin` | `OXI_AUTH_RP_ORIGIN` | value of `--public-base-url` / `--issuer` | WebAuthn Relying Party Origin URL. |
 
-#### База данных PostgreSQL 19 и расчёт пулов
+#### PostgreSQL 19 database and pool sizing
 
-| Флаг CLI | Переменная окружения | По умолчанию | Назначение и ограничения |
+| CLI flag | Environment variable | Default | Purpose and constraints |
 | --- | --- | --- | --- |
-| `--database-url` | `OXI_AUTH_DATABASE_URL` | обязателен | DSN логина tenant-режима. |
-| `--identity-database-url` | `OXI_AUTH_IDENTITY_DATABASE_URL` | обязателен без `--shared-login` | DSN логина identity-режима (вход, восстановление, ключи, стирание). |
-| `--shared-login` | `OXI_AUTH_SHARED_LOGIN` | `false` | Использовать один логин для обоих режимов (несовместимо с `--identity-database-url`). |
-| `--schema` | `OXI_AUTH_SCHEMA` | `oxi_auth` | Схема PostgreSQL для данной копии модуля. |
-| `--tenant-role` | `OXI_AUTH_TENANT_ROLE` | нет (`<schema>_tenant`) | Роль NOLOGIN для tenant-транзакций. |
-| `--identity-role` | `OXI_AUTH_IDENTITY_ROLE` | нет (`<schema>_identity`) | Роль NOLOGIN для identity-транзакций. |
-| `--tenant-setting` | `OXI_AUTH_TENANT_SETTING` | `app.tenant_id` | GUC-переменная PostgreSQL с текущим `tenant_id`. |
-| `--permissions-file` | `OXI_AUTH_PERMISSIONS_FILE` | нет | JSON-файл каталога прав проекта (обязан быть одинаковым для `migrate` и сервера). |
+| `--database-url` | `OXI_AUTH_DATABASE_URL` | required | DSN for the tenant-mode login. |
+| `--identity-database-url` | `OXI_AUTH_IDENTITY_DATABASE_URL` | required without `--shared-login` | DSN for the identity-mode login (sign-in, recovery, keys and erasure). |
+| `--shared-login` | `OXI_AUTH_SHARED_LOGIN` | `false` | Use one login for both modes. Incompatible with `--identity-database-url`. |
+| `--schema` | `OXI_AUTH_SCHEMA` | `oxi_auth` | PostgreSQL schema for this instance of the module. |
+| `--tenant-role` | `OXI_AUTH_TENANT_ROLE` | none (`<schema>_tenant`) | NOLOGIN role for tenant transactions. |
+| `--identity-role` | `OXI_AUTH_IDENTITY_ROLE` | none (`<schema>_identity`) | NOLOGIN role for identity transactions. |
+| `--tenant-setting` | `OXI_AUTH_TENANT_SETTING` | `app.tenant_id` | PostgreSQL GUC variable holding the current `tenant_id`. |
+| `--permissions-file` | `OXI_AUTH_PERMISSIONS_FILE` | none | JSON file containing the project's permission catalog. Use the same file for `migrate` and the server. |
 
-Дополнительные параметры подкоманды `migrate`:
+The `migrate` subcommand accepts these additional options.
 
-| Флаг CLI (`migrate`) | Переменная окружения | По умолчанию | Назначение и ограничения |
+| CLI flag (`migrate`) | Environment variable | Default | Purpose and constraints |
 | --- | --- | --- | --- |
-| `--migrator-database-url` | `OXI_AUTH_MIGRATOR_DATABASE_URL` | обязателен без `--print-roles` | DSN логина-владельца схемы (используется только командой `migrate`, никогда не передаётся HTTP-серверу). |
-| `--audit-keep-months` | `OXI_AUTH_AUDIT_KEEP_MONTHS` | без изменений | Срок хранения партиций `audit_log` в месяцах (`0` хранит бессрочно). |
-| `--lock-wait-secs` | нет | `30` | Сколько секунд ждать параллельную миграцию той же схемы. |
-| `--print-roles` | нет | `false` | Печатает SQL создания ролей `NOLOGIN` без паролей и завершается (требует `--tenant-login`). |
-| `--tenant-login` | нет | нет | Имя логина PostgreSQL за `--database-url`, используется вместе с `--print-roles`. |
-| `--identity-login` | нет | нет | Имя логина PostgreSQL за `--identity-database-url`, используется вместе с `--print-roles` без `--shared-login`. |
+| `--migrator-database-url` | `OXI_AUTH_MIGRATOR_DATABASE_URL` | required without `--print-roles` | DSN for the schema owner's login. Use it only with `migrate`. Never pass it to the HTTP server. |
+| `--audit-keep-months` | `OXI_AUTH_AUDIT_KEEP_MONTHS` | unchanged | Retention period for `audit_log` partitions in months. Set `0` for indefinite retention. |
+| `--lock-wait-secs` | none | `30` | Seconds to wait for a concurrent migration of the same schema. |
+| `--print-roles` | none | `false` | Print SQL to create `NOLOGIN` roles without passwords and exit. Requires `--tenant-login`. |
+| `--tenant-login` | none | none | PostgreSQL login name used by `--database-url`. Use with `--print-roles`. |
+| `--identity-login` | none | none | PostgreSQL login name used by `--identity-database-url`. Use with `--print-roles` when running without `--shared-login`. |
 
-**Правила TLS для PostgreSQL:**
-- Для loopback (`127.0.0.1`, `::1`, `localhost`) или Unix-сокета TLS не требуется.
-- Для любого удалённого хоста PostgreSQL обязателен `sslmode=verify-full` или `sslmode=verify-ca`. Параметр `hostaddr=` запрещён (иначе обходит проверку имени хоста в сертификате).
+**PostgreSQL TLS rules**
+- TLS is optional for loopback (`127.0.0.1`, `::1`, `localhost`) and Unix sockets.
+- Every remote PostgreSQL host requires `sslmode=verify-full` or `sslmode=verify-ca`. The `hostaddr=` parameter is forbidden because it would bypass the certificate hostname check.
 
-**Размеры пулов БД в `oxi-auth-server`:**
-- HTTP-сервер вызывает `database.connect(20)`:
-  - с раздельными логинами: tenant-пул `20` соединений, identity-пул `10` соединений (`max_connections / 2`), плюс `1` выделенное соединение фонового писателя отказов (`Refusals`) и `1` выделенное соединение побочного identity-пула (`side_identity` для независимых счётчиков попыток, OTP и проверки живости ключей Operator), итого `32` соединения на одну копию сервера;
-  - с `--shared-login`: общий пул `20` соединений + `1` на писатель отказов + `1` на побочный identity-пул (`side_identity`), итого `22` соединения на копию.
-- Служебные CLI-команды открывают маленькие пулы (`2` для `revoke-key`, `account`, `check-contacts`; `4` для `bootstrap`, `rewrap-secrets`).
-- На старте сервер проверяет два порога:
-  - если максимальный размер пула меньше `10`, пишется `database_pool_small`;
-  - если две копии сервера (для выкладки blue/green) не помещаются в доступные соединения PostgreSQL (`2 * (pool_max + 2) > max_connections - superuser_reserved_connections - reserved_connections`), пишется `database_connections_short`.
+**Database pool sizes in `oxi-auth-server`**
+- The HTTP server calls `database.connect(20)`.
+  - With separate logins, the tenant pool has `20` connections and the identity pool has `10` connections (`max_connections / 2`). Add `1` dedicated connection for the background refusal writer (`Refusals`) and `1` dedicated connection for the side identity pool (`side_identity` for independent attempt counters, OTP and Operator key liveness checks). Each server instance uses a total of `32` connections.
+  - With `--shared-login`, the shared pool has `20` connections. Add `1` for the refusal writer and `1` for the side identity pool (`side_identity`), for a total of `22` connections per instance.
+- Maintenance CLI commands open small pools (`2` for `revoke-key`, `account` and `check-contacts`, and `4` for `bootstrap` and `rewrap-secrets`).
+- The server checks two thresholds at startup.
+  - If the maximum pool size is below `10`, the server logs `database_pool_small`.
+  - If the available PostgreSQL connections cannot accommodate two server instances for a blue/green deployment (`2 * (pool_max + 2) > max_connections - superuser_reserved_connections - reserved_connections`), the server logs `database_connections_short`.
 
-#### Секреты, Valkey, пароли, почта и телеметрия
+#### Secrets, Valkey, passwords, email and telemetry
 
-| Флаг CLI | Переменная окружения | По умолчанию | Назначение и ограничения |
+| CLI flag | Environment variable | Default | Purpose and constraints |
 | --- | --- | --- | --- |
-| `--keyring-file` | `OXI_AUTH_KEYRING_FILE` | обязателен | Глобальный флаг (принимается и подкомандой `rewrap-secrets`). Путь к JSON-файлу ключей в tmpfs. |
-| `--providers-config-file` | `OXI_AUTH_PROVIDERS_FILE` | нет | JSON-файл OAuth-провайдеров, Telegram-ботов, BFF-ключей, списка сайтов и почты (SMTP или Resend). |
-| `--sign-in-rules-file` | `OXI_AUTH_SIGN_IN_RULES_FILE` | нет | JSON-файл правил входа (`SignInRules`: способы входа, порядок, виды адресов, второй шаг, окно подтверждения, правило доверенного места). |
-| `--pseudonym-salt-file` | `OXI_AUTH_PSEUDONYM_SALT_FILE` | обязателен | Файл с солью псевдонимов окружения. |
-| `--valkey-url` | `OXI_AUTH_VALKEY_URL` | нет | Опциональный Valkey 9.2+ (`redis://...` или `rediss://...`). Ускоряет подсчёт краткосрочных попыток. |
-| `--valkey-prefix` | `OXI_AUTH_VALKEY_PREFIX` | `oxi_auth` | Префикс ключей в Valkey. |
-| `--breach-file` | `OXI_AUTH_BREACH_FILE` | обязателен | Локальный файл слитых паролей. |
-| `--password-words` | `OXI_AUTH_PASSWORD_WORDS` | пусто | Стоп-слова проекта (бренды, названия), запрещённые в новых паролях. |
-| `--password-min-length` | `OXI_AUTH_PASSWORD_MIN_LENGTH` | нет (`15`, или `8` при 2FA) | Минимальная длина нового пароля (`>= 8`). |
-| `--imported-passwords` | `OXI_AUTH_IMPORTED_PASSWORDS` | `false` | Разрешить вход по импортированным хэшам старого проекта (заменяются при первом успешном входе). Отключить после завершения миграции. |
-| `--password-max-wait-secs` | `OXI_AUTH_PASSWORD_MAX_WAIT_SECS` | `10` | Максимум ожидания в очереди Argon2id (`1..=60`). При переполнении клиенту сразу уходит `503` без списания попытки (`password_queue_full`). |
-| `--password-parallel` | `OXI_AUTH_PASSWORD_PARALLEL` | по ядрам и 1/4 RAM | Лимит параллельных хэширований Argon2id. |
-| `--time-zone` | `OXI_AUTH_TIME_ZONE` | `UTC` | Часовой пояс для отметок времени в письмах (например `UTC`). |
-| `--new-device-letters` | `OXI_AUTH_NEW_DEVICE_LETTERS` | `false` | Отправлять письмо безопасности при входе с нового устройства. |
-| `--tell-unknown-address` | `OXI_AUTH_TELL_UNKNOWN_ADDRESS` | `false` | Явно сообщать при запросе кода, что адрес не найден (раскрывает наличие аккаунта). |
-| `--addresses-by-employee-only` | `OXI_AUTH_ADDRESSES_BY_EMPLOYEE_ONLY` | `false` | Запретить пользователям самостоятельно менять адреса (меняет только сотрудник). |
-| `--phone-country` | `OXI_AUTH_PHONE_COUNTRY` | `KZ` | Двухбуквенный код страны для номеров без `+`. |
-| `--otlp-grpc-endpoint` | `OXI_AUTH_OTLP_GRPC_ENDPOINT` | нет | Адрес OTLP gRPC (например `http://127.0.0.1:4317`). |
-| `--telemetry-perimeter-file` | `OXI_AUTH_TELEMETRY_PERIMETER_FILE` | нет (`LocalDefault`) | JSON-файл allowlist периметра `ProjectIsolated` (обязателен для OTLP в профилях `kz-pd-strict` и `ru-fz152-strict`). |
-| `--erasure-journal-file` | `OXI_AUTH_ERASURE_JOURNAL_FILE` | нет | JSON-файл конфигурации S3-журнала стираний (`oxi-auth-journal`). Включает фоновый воркер стираний и проверку журнала на `/readyz`. |
-| `--erasure-base-mark` | `OXI_AUTH_ERASURE_BASE_MARK` | обязателен при `--erasure-journal-file` | Ожидаемый UUID `erasure_base.mark` (fail-closed: без него сервер с журналом не стартует). Несовпадение после восстановления БД сразу закрывает `/readyz` кодом `503`. |
-| `--erasure-people` | `OXI_AUTH_ERASURE_PEOPLE` | значение `--schema` | Имя вида субъектов в строках журнала стираний (`SealWith::people`). |
-| `--operator-socket` | `OXI_AUTH_OPERATOR_SOCKET` | нет | Путь к Unix-сокету `OperatorDoor` для административного доступа роли Operator. |
+| `--keyring-file` | `OXI_AUTH_KEYRING_FILE` | required | Global flag, also accepted by `rewrap-secrets`. Path to the JSON key file on tmpfs. |
+| `--providers-config-file` | `OXI_AUTH_PROVIDERS_FILE` | none | JSON configuration for OAuth providers, Telegram bots, BFF keys, the site list and email (SMTP or Resend). |
+| `--sign-in-rules-file` | `OXI_AUTH_SIGN_IN_RULES_FILE` | none | JSON sign-in rules file (`SignInRules`). Specifies sign-in methods and their order, address types, the second step, the confirmation window and the trusted-place rule. |
+| `--pseudonym-salt-file` | `OXI_AUTH_PSEUDONYM_SALT_FILE` | required | File containing the environment's pseudonym salt. |
+| `--valkey-url` | `OXI_AUTH_VALKEY_URL` | none | Optional Valkey 9.2+ endpoint (`redis://...` or `rediss://...`). Speeds up short-term attempt counting. |
+| `--valkey-prefix` | `OXI_AUTH_VALKEY_PREFIX` | `oxi_auth` | Prefix for keys in Valkey. |
+| `--breach-file` | `OXI_AUTH_BREACH_FILE` | required | Local breached-password file. |
+| `--password-words` | `OXI_AUTH_PASSWORD_WORDS` | empty | Project-specific words (brands and names) prohibited in new passwords. |
+| `--password-min-length` | `OXI_AUTH_PASSWORD_MIN_LENGTH` | none (`15`, or `8` with 2FA) | Minimum length of a new password (`>= 8`). |
+| `--imported-passwords` | `OXI_AUTH_IMPORTED_PASSWORDS` | `false` | Allow sign-in using imported password hashes from the legacy project. The server replaces them on the first successful sign-in. Disable after completing the migration. |
+| `--password-max-wait-secs` | `OXI_AUTH_PASSWORD_MAX_WAIT_SECS` | `10` | Maximum time to wait in the Argon2id queue (`1..=60`). If the queue is full, the client immediately receives `503` without consuming an attempt (`password_queue_full`). |
+| `--password-parallel` | `OXI_AUTH_PASSWORD_PARALLEL` | based on CPU cores and 1/4 of RAM | Limit on concurrent Argon2id hashing operations. |
+| `--time-zone` | `OXI_AUTH_TIME_ZONE` | `UTC` | Time zone for timestamps in emails, for example `UTC`. |
+| `--new-device-letters` | `OXI_AUTH_NEW_DEVICE_LETTERS` | `false` | Send a security email when someone signs in from a new device. |
+| `--tell-unknown-address` | `OXI_AUTH_TELL_UNKNOWN_ADDRESS` | `false` | Explicitly report an unknown address when a code is requested. This discloses whether an account exists. |
+| `--addresses-by-employee-only` | `OXI_AUTH_ADDRESSES_BY_EMPLOYEE_ONLY` | `false` | Prevent users from changing their own addresses. Only an employee can change them. |
+| `--phone-country` | `OXI_AUTH_PHONE_COUNTRY` | `KZ` | Two-letter country code for numbers without `+`. |
+| `--otlp-grpc-endpoint` | `OXI_AUTH_OTLP_GRPC_ENDPOINT` | none | OTLP gRPC endpoint, for example `http://127.0.0.1:4317`. |
+| `--telemetry-perimeter-file` | `OXI_AUTH_TELEMETRY_PERIMETER_FILE` | none (`LocalDefault`) | JSON allowlist for the `ProjectIsolated` perimeter. Required for OTLP under the `kz-pd-strict` and `ru-fz152-strict` profiles. |
+| `--erasure-journal-file` | `OXI_AUTH_ERASURE_JOURNAL_FILE` | none | JSON configuration for the S3 erasure journal (`oxi-auth-journal`). Enables the background erasure worker and journal checks on `/readyz`. |
+| `--erasure-base-mark` | `OXI_AUTH_ERASURE_BASE_MARK` | required with `--erasure-journal-file` | Expected UUID of `erasure_base.mark`. Startup fails closed if the journal is configured without this value. A mismatch after a database restore immediately makes `/readyz` return `503`. |
+| `--erasure-people` | `OXI_AUTH_ERASURE_PEOPLE` | value of `--schema` | Name of the subject type in erasure journal entries (`SealWith::people`). |
+| `--operator-socket` | `OXI_AUTH_OPERATOR_SOCKET` | none | Path to the `OperatorDoor` Unix socket for administrative access by the Operator role. |
 
-#### Дверь оператора (`OperatorDoor`) и права сокета `0750` / `0660`
+#### Operator door (`OperatorDoor`) and socket permissions `0750` / `0660`
 
-Роль Operator не принимается на обычном HTTP-порту: попытка передать ключ Operator через публичный порт немедленно отклоняется с событием `operator_key_outside`. Для доступа оператора поднимается отдельный Unix-сокет `OXI_AUTH_OPERATOR_SOCKET`:
+The ordinary HTTP port rejects Operator access. Presenting an Operator key on the public port triggers immediate rejection and the `operator_key_outside` event. Operator access uses a separate Unix socket configured through `OXI_AUTH_OPERATOR_SOCKET`.
 
-1. **Каталог сокета (`0750` или `2750`):**
-   - Каталог обязан принадлежать пользователю, от которого работает сервер, быть недоступным для записи группе и полностью закрытым для `others`.
-   - При открытии сокета `OperatorDoor` проверяет биты прав каталога маской `mode & 0o027 == 0`. Если каталог открыт шире (например `0755` или `0770`), дверь не откроется, в журнал уйдёт `operator_door_failed`, при этом основной HTTP-сервер продолжит работать.
-   - Рекомендуемое создание каталога (с setgid `2750`, чтобы файлы наследовали группу оператора):
+1. **Socket directory (`0750` or `2750`)**
+   - The account running the server must own the directory. The group must have no write access, and `others` must have no access at all.
+   - When opening the socket, `OperatorDoor` checks the directory permission bits against `mode & 0o027 == 0`. With broader permissions such as `0755` or `0770`, the door stays closed and the server logs `operator_door_failed`. The main HTTP server continues to run.
+   - Use the following command to create the directory with setgid `2750` so files inherit the operator group.
      ```sh
      install -d -m 2750 -o oxi-auth -g operator-door /run/oxi-auth-door
      ```
-2. **Файл сокета (`0660`):**
-   - После `bind()` сервер сам выставляет на файл сокета права `0660` (`rw-rw----`), поэтому подключаться к нему может только владелец процесса и участники выделенной группы `operator-door`.
-   - При выкладке двух версий рядом (blue/green) каждой реплике нужно своё имя файла (например `/run/oxi-auth-door/blue.sock` и `/run/oxi-auth-door/green.sock`), иначе новая реплика увидит занятый сокет.
-3. **Управление жизненным циклом двери:**
-   - Пока в БД нет действующего ключа Operator, сокет не открывается. После выпуска ключа через `oxi-auth-server operator-key issue --key-file /dev/shm/key` (`--days` по умолчанию `90`, диапазон `1..=3650`) дверь открывается сама в течение 5 секунд без перезапуска (`operator_door_open`).
-   - За 14 дней до истечения последнего ключа и далее раз в сутки пишется `operator_key_ends_soon`. Для плановой замены используется `oxi-auth-server operator-key replace --key <prefix> --key-file /dev/shm/key` (`--days 90`, перекрытие `--overlap-hours 24` по умолчанию, `--overlap-hours 0` отзывает старый сразу).
-   - Подключение с рабочей станции или хоста оператора выполняется только через SSH-проброс сокета:
+2. **Socket file (`0660`)**
+   - After `bind()`, the server sets socket file permissions to `0660` (`rw-rw----`). Only the process owner and members of the dedicated `operator-door` group can connect.
+   - When running two versions side by side in a blue/green deployment, give each replica a distinct socket filename, for example `/run/oxi-auth-door/blue.sock` and `/run/oxi-auth-door/green.sock`. Otherwise, the new replica will find the socket in use.
+3. **Manage the door lifecycle**
+   - The socket stays closed while the database has no valid Operator key. Issue a key with `oxi-auth-server operator-key issue --key-file /dev/shm/key` (`--days` defaults to `90` and accepts `1..=3650`). The door opens automatically within 5 seconds without a restart and emits `operator_door_open`.
+   - Starting 14 days before the last key expires, the server logs `operator_key_ends_soon` once a day. For planned replacement use `oxi-auth-server operator-key replace --key <prefix> --key-file /dev/shm/key`. The defaults are `--days 90` and an overlap of `--overlap-hours 24`. Use `--overlap-hours 0` to revoke the old key immediately.
+   - Connect from a workstation or operator host only through SSH socket forwarding.
      ```sh
      ssh -N -L 127.0.0.1:8471:/run/oxi-auth-door/blue.sock project-server
      ```
 
-### Основные подкоманды обслуживания
+### Main maintenance subcommands
 
-| Подкоманда | Назначение |
+| Subcommand | Purpose |
 | --- | --- |
-| `migrate` | Применить миграции, права, RLS и каталог прав. Флаг `--print-roles --tenant-login ... --identity-login ...` печатает SQL создания ролей без паролей; `--audit-keep-months N` задаёт срок хранения партиций `audit_log` (`0` хранит бессрочно). |
-| `bootstrap` | Создать первую организацию и первого владельца с чтением пароля из файла (`--admin-password-file`), проверкой по `OXI_AUTH_BREACH_FILE` и обязательной MFA по умолчанию (`--require-mfa false` отключает). |
-| `breach-file collect \| check \| test-list` | Собрать и проверить локальную базу слитых паролей. |
-| `revoke-key` | Навсегда отозвать ключ подписи JWT (`--kid`, при аварии `--force`). |
-| `operator-key issue \| replace \| revoke \| list` | Выпустить, планово заменить, отозвать или просмотреть ключи роли Operator для двери оператора (`OperatorDoor`). |
-| `rewrap-secrets` | Переупаковать TOTP-секреты в БД под активный `sealing_key` батчами (`--batch-size`, `--max-batches`) или проверить остатки (`--check`). |
-| `account reset-password \| replace-contact \| confirm-recovery \| ask-for-confirmation \| allow-from-anywhere \| add-trusted-network \| reopen-second-factor` | Аварийная помощь пользователю или организации (сброс пароля, замена контакта, подтверждение восстановления, снятие ограничения доверенного места, добавление доверенной сети, повторное открытие второго фактора). |
-| `check-contacts` | Проверить ключи поиска email/телефонов после обновления правил нормализации (ничего не изменяет). |
-| `openapi` | Вывести полную спецификацию OpenAPI 3.1 в stdout в формате JSON без подключения к БД. |
-| `doctor` | Выполнить неразрушающую предполётную диагностику (конфиг, права файлов ключей `0600` и директории/сокета `OperatorDoor` `0660`, кольца ключей, бюджет браузерной куки `<= 4096 B`, правила входа, БД/миграции, покрытие стирания и расшифровку образцов TOTP); `--json` выводит машиночитаемый JSON, код возврата `0` при `ok == true` и `1` при любом `fail`. |
-| `owner give` | Выдать роль владельца активному участнику организации, оставшейся без действующего владельца (`--tenant-id`, `--person-id` или `--identifier`, при наличии владельца `--force`). |
-| `import-people rollback` | Универсальный перенос людей, паролей, контактов, ролей и согласий из старого проекта (`import-people [--dry-run] [--portion N]`) с присвоением `batch_id` и структурированным JSON-отчётом, или безопасная fail-closed отмена партии (`import-people rollback --batch-id <uuid> [--dry-run] [--skip-active]`); подробности в [docs/import.md](import.md). |
-| `finish-import` | Завершить перенос из старого проекта: очистить временные таблицы `imported_person` и `exchanged_session` и вывести число оставшихся импортированных хэшей паролей. |
-| `recover` | Проиграть внешний S3-журнал стираний после восстановления PostgreSQL из резервной копии (`--copy-made-at`, `--new-base-mark` или `--rotate-base-mark`, `--step-lease-secs`). |
-| `acknowledge-journal-damage` | Зафиксировать ручное подтверждение оператора для одного повреждённого объекта журнала стираний (`--place`, `--note`). |
-| `clear-recovery-stop` | Сбросить сохранённую остановку `TooShort` или `TwoLines` на открытом восстановлении и перемотать курсор журнала (`--recovery-id`, `--note`). |
-| `confirm-holds` | Подтвердить проверку и восстановление удержаний (`holds`) для ожидающего стирания после восстановления БД (`--erasure-id`, `--recovery-id`). |
+| `migrate` | Apply migrations, grants, RLS and the permission catalog. Use `--print-roles --tenant-login ... --identity-login ...` to print role creation SQL without passwords. Set `--audit-keep-months N` to control retention of `audit_log` partitions (`0` keeps them indefinitely). |
+| `bootstrap` | Create the first organization and its first owner. Read the password from a file (`--admin-password-file`) and check it against `OXI_AUTH_BREACH_FILE`. MFA is required by default. Use `--require-mfa false` to disable the requirement. |
+| `breach-file collect \| check \| test-list` | Build and check the local breached-password database. |
+| `revoke-key` | Permanently revoke a JWT signing key with `--kid`. Use `--force` in an emergency. |
+| `operator-key issue \| replace \| revoke \| list` | Issue, rotate, revoke or list keys for the Operator role at the operator door (`OperatorDoor`). |
+| `rewrap-secrets` | Rewrap TOTP secrets in the database under the active `sealing_key` in batches (`--batch-size`, `--max-batches`), or check how many remain (`--check`). |
+| `account reset-password \| replace-contact \| confirm-recovery \| ask-for-confirmation \| allow-from-anywhere \| add-trusted-network \| reopen-second-factor` | Provide emergency assistance to a user or organization. Reset a password, replace a contact, confirm or request confirmation of recovery, remove a trusted-place restriction, add a trusted network or reopen the second factor. |
+| `check-contacts` | Check email and phone lookup keys after updating normalization rules. Makes no changes. |
+| `openapi` | Print the complete OpenAPI 3.1 specification to stdout as JSON without connecting to the database. |
+| `doctor` | Run nondestructive preflight diagnostics. Check configuration, key file permissions (`0600`), the `OperatorDoor` directory and socket permissions (`0660` for the socket), key rings, browser cookie budget (`<= 4096 B`), sign-in rules, database and migrations, erasure coverage and decryption of sample TOTP secrets. Use `--json` for machine-readable JSON. Exit status is `0` when `ok == true` and `1` on any `fail`. |
+| `owner give` | Grant the owner role to an active member of an organization with no active owner. Supply `--tenant-id` and either `--person-id` or `--identifier`. If an owner exists, use `--force`. |
+| `import-people rollback` | Import people, passwords, contacts, roles and consents from a legacy project (`import-people [--dry-run] [--portion N]`), assigning a `batch_id` and producing a structured JSON report, or perform a fail-closed batch rollback (`import-people rollback --batch-id <uuid> [--dry-run] [--skip-active]`). See [docs/import.md](import.md). |
+| `finish-import` | Complete the migration from the legacy project. Clear the temporary `imported_person` and `exchanged_session` tables and report how many imported password hashes remain. |
+| `recover` | Replay the external S3 erasure journal after restoring PostgreSQL from a backup (`--copy-made-at`, `--new-base-mark` or `--rotate-base-mark`, `--step-lease-secs`). |
+| `acknowledge-journal-damage` | Record an operator's manual acknowledgment of a single damaged erasure journal object (`--place`, `--note`). |
+| `clear-recovery-stop` | Clear a persisted `TooShort` or `TwoLines` stop on an open recovery and rewind the journal cursor (`--recovery-id`, `--note`). |
+| `confirm-holds` | Confirm that the `holds` for a pending erasure were checked and restored after database recovery (`--erasure-id`, `--recovery-id`). |
 
-Дополнительные параметры подкоманды `import-people`:
+The `import-people` subcommand accepts these additional options.
 
-| Флаг CLI (`import-people`) | Переменная окружения | По умолчанию | Назначение и ограничения |
+| CLI flag (`import-people`) | Environment variable | Default | Purpose and constraints |
 | --- | --- | --- | --- |
-| `--dry-run` | нет | `false` | Пробный проход без единой записи в БД (также принимается псевдоним `--check`): проверяет входной поток JSONL, конфликты контактов/UUID, уже перенесённые записи и политики паролей, печатает структурированный JSON-отчёт. |
-| `--portion` | нет | `200` | Сколько человек записывается в одной транзакции (`1..=2000`). Изменения прав в организации ждут на время записи порции с такими изменениями. |
+| `--dry-run` | none | `false` | Perform a dry run without writing anything to the database (also accepts the alias `--check`). Check the incoming JSONL stream, contact and UUID conflicts, existing imports and password policies. Print a structured JSON report. |
+| `--portion` | none | `200` | Number of people to write in one transaction (`1..=2000`). Changes to an organization's rights wait while a portion containing rights changes is written. |
 
-Дополнительные параметры подкоманды `import-people rollback`:
+The `import-people rollback` subcommand accepts these additional options.
 
-| Флаг CLI (`import-people rollback`) | Переменная окружения | По умолчанию | Назначение и ограничения |
+| CLI flag (`import-people rollback`) | Environment variable | Default | Purpose and constraints |
 | --- | --- | --- | --- |
-| `--batch-id` | нет | обязателен | UUID партии (`batch_id`), выданный командой `import-people`. |
-| `--dry-run` | нет | `false` | Показать, какие записи партии могут быть откачены, а какие попадут в `skipped_active`, не записывая ничего в БД. |
-| `--skip-active` | нет | `false` | Оставить уже вошедших или изменившихся людей нетронутыми и откатить только чистые записи партии (без флага при наличии активных людей откат прерывается fail-closed без записей). |
+| `--batch-id` | none | required | UUID of the batch (`batch_id`) returned by `import-people`. |
+| `--dry-run` | none | `false` | Show which batch records are eligible for rollback and which will appear in `skipped_active`. Write nothing to the database. |
+| `--skip-active` | none | `false` | Leave people who have signed in or changed untouched. Roll back only untouched records. Without this flag, the presence of active users aborts rollback without writing any changes. |
 
-### Порядок остановки (`SIGTERM` / `SIGINT`)
+### Shutdown sequence (`SIGTERM` / `SIGINT`)
 
-При получении `SIGTERM` или `SIGINT` сервер пишет `server_stopping`, перестаёт принимать новые HTTP-соединения, даёт почтовому курьеру до `15` секунд (`LETTERS_LAST_CALL`) на завершение текущей отправки писем безопасности, останавливает фоновую синхронизацию ключей (`follow_keys`) и фонового воркера БД (`run_in_background`), закрывает пулы БД и сбрасывает буфер телеметрии. В systemd/Kubernetes таймаут `TimeoutStopSec` / `terminationGracePeriodSeconds` следует держать не ниже `30` секунд.
+On `SIGTERM` or `SIGINT`, the server logs `server_stopping`, stops accepting new HTTP connections and gives the mail courier up to `15` seconds (`LETTERS_LAST_CALL`) to finish its current delivery of security emails. It stops background key synchronization (`follow_keys`) and the database worker (`run_in_background`), closes the database pools and flushes the telemetry buffer. In systemd or Kubernetes, set `TimeoutStopSec` or `terminationGracePeriodSeconds` to at least `30` seconds.
 
 ---
 
-## 2. Ротация ключей без простоя
+## 2. Rotate keys without downtime
 
-Файл ключей (`OXI_AUTH_KEYRING_FILE`) содержит четыре независимых контура и проверяется строго (`deny_unknown_fields`, ошибки указывают путь и строку, но никогда не выводят значения секретов):
+The key file (`OXI_AUTH_KEYRING_FILE`) contains four independent key sets. Validation is strict (`deny_unknown_fields`). Errors identify the path and line but never print secret values.
 
 ```json
 {
@@ -220,66 +220,66 @@ Standalone-сервер запускается по принципу fail-closed
 }
 ```
 
-Поле `"alg"` в секциях `access_jwt`, `id_jwt` и в элементах `staged_public_keys`/`retired_public_keys` опционально и по умолчанию равно `"EdDSA"`. Для ключей `EdDSA` поле `"alg"` при сериализации/генерации опускается; для `"ML-DSA-44"` и `"ML-DSA-65"` поле `"alg"` пишется явно. Поддерживаемые значения: `"EdDSA"` (32-байтный seed / 64 hex, публичный ключ 32 байта / 64 hex, RFC 8037 `kty: "OKP"`), `"ML-DSA-44"` (32-байтный seed / 64 hex, публичный ключ 1312 байт / 2624 hex, RFC 9964 `kty: "AKP"`) и `"ML-DSA-65"` (32-байтный seed / 64 hex, публичный ключ 1952 байта / 3904 hex, RFC 9964 `kty: "AKP"`).
+The `"alg"` field is optional in `access_jwt`, `id_jwt` and entries in `staged_public_keys`/`retired_public_keys`. It defaults to `"EdDSA"`. Serialization and generation of `EdDSA` keys omit `"alg"`. For `"ML-DSA-44"` and `"ML-DSA-65"`, the server writes `"alg"` explicitly. Supported values are `"EdDSA"` (32-byte seed / 64 hex digits, 32-byte public key / 64 hex digits, RFC 8037 `kty: "OKP"`), `"ML-DSA-44"` (32-byte seed / 64 hex digits, 1312-byte public key / 2624 hex digits, RFC 9964 `kty: "AKP"`) and `"ML-DSA-65"` (32-byte seed / 64 hex digits, 1952-byte public key / 3904 hex digits, RFC 9964 `kty: "AKP"`).
 
-**Двухшаговое правило обновления при переходе на ML-DSA:**
-1. Сначала обновите **все** реплики `oxi-auth-server` (и верификаторы `oxi-auth-verify` до `0.4.0+`) до версии с поддержкой ML-DSA (`RFC 9964 AKP`), оставляя файл ключей только на `EdDSA` (без поля `"alg"`).
-2. Только после завершения обновления всех реплик и верификаторов добавляйте ключи `ML-DSA-44` или `ML-DSA-65` в файл ключей и БД (`signing_keys`). **Важно:** после активации ML-DSA ключа откат на версию с поддержкой только EdDSA невозможен без предварительного вывода ML-DSA ключа из активного кольца (ротации обратно на `EdDSA` без `"alg"`) и очистки ML-DSA строк из таблицы `signing_keys`.
+**Two-step upgrade rule for moving to ML-DSA**
+1. First upgrade **all** `oxi-auth-server` replicas and the `oxi-auth-verify` verifiers (to `0.4.0+`) to versions that support ML-DSA (`RFC 9964 AKP`). Keep the key file on `EdDSA` only, without the `"alg"` field.
+2. Only after all replicas and verifiers have been upgraded, add `ML-DSA-44` or `ML-DSA-65` keys to the key file and database (`signing_keys`). **Important.** Once an ML-DSA key is active, rolling back to an EdDSA-only version requires first removing the ML-DSA key from the active ring by rotating back to `EdDSA` without `"alg"`, then clearing the ML-DSA rows from `signing_keys`.
 
-Ключи `access_jwt` и `id_jwt` разделены по разным JWKS-эндпоинтам (`/.well-known/jwks.json` и `/.well-known/id-token-jwks.json`), могут одновременно публиковать ключи разных алгоритмов (`OKP` и `AKP`) для плавной криптоадаптивной ротации и не могут делить одинаковые `kid`. При включённом `--access-token-cookie` (`OXI_AUTH_ACCESS_TOKEN_COOKIE`) на старте, в `doctor` и при `SIGHUP` проверяется единая формула худшего случая браузерной cookie `<= 4096 B` (учитывая `cookie_name`, `issuer`, `audience`, длину `kid`, алгоритм, `amr`, `membership_ver = u64::MAX`, DPoP `cnf.jkt` и проверяемый лимит `client_id`): `ML-DSA-65` и переполняющие конфигурации `ML-DSA-44` отклоняются fail-closed (`ML-DSA-65` полностью разрешён для заголовков `Authorization: Bearer` и `DPoP`). При чтении запроса заголовок `Authorization` имеет строгий приоритет над cookie (без молчаливого отката на cookie), а DPoP-привязанный токен (`cnf.jkt`) в cookie всегда отклоняется с `401 invalid_dpop_proof` (cookie является строго Bearer-транспортом). После `SIGHUP` любая ошибка в файле отклоняется целиком (`key_file_*`), а сервер продолжает работать на прежних ключах в памяти.
+The `access_jwt` and `id_jwt` keys have separate JWKS endpoints (`/.well-known/jwks.json` and `/.well-known/id-token-jwks.json`). Both can publish keys for different algorithms (`OKP` and `AKP`) simultaneously for a smooth transition between algorithms. They must never share a `kid`. With `--access-token-cookie` (`OXI_AUTH_ACCESS_TOKEN_COOKIE`) enabled, the same worst-case browser cookie formula is checked at startup, in `doctor` and on `SIGHUP`. The limit is `<= 4096 B`, accounting for `cookie_name`, `issuer`, `audience`, the length of `kid`, the algorithm, `amr`, `membership_ver = u64::MAX`, DPoP `cnf.jkt` and the validated `client_id` limit. The check fails closed for `ML-DSA-65` and oversized `ML-DSA-44` configurations. `ML-DSA-65` remains fully supported with the `Authorization: Bearer` and `DPoP` headers. When the server reads a request, the `Authorization` header takes strict precedence over the cookie, with no silent fallback. A cookie carrying a DPoP-bound token (`cnf.jkt`) is always rejected with `401 invalid_dpop_proof` because cookies support only Bearer transport. On `SIGHUP`, any file error rejects the entire file (`key_file_*`). The server continues to use the previous keys in memory.
 
-### 2.1. Плановая ротация ключей подписи JWT (`EdDSA`, `ML-DSA-44`, `ML-DSA-65`)
+### 2.1. Scheduled JWT signing key rotation (`EdDSA`, `ML-DSA-44`, `ML-DSA-65`)
 
-Встроенные временные константы (`crates/oxi-auth-core/src/keys.rs`):
-- кэш JWKS (`JWKS_MAX_AGE_SECS`): `300` секунд (5 минут);
-- интервал синхронизации метаданных с PostgreSQL (`KEY_SYNC_INTERVAL_SECS`): `5` секунд;
-- задержка перед началом подписи новым ключом (`SIGNING_START_DELAY_SECS`): `310` секунд (`300 + 2 * 5`);
-- окно подписи отставшей реплики старым (`retired`) ключом (`RETIRED_SIGNING_SECS`): `86400` секунд (24 часа);
-- хранение публичной части `retired`-ключа в JWKS (`RETIRED_KEY_RETENTION_SECS`): `90300` секунд (25 часов 5 минут: `86400 + 3600 + 300`).
+The following timing constants are defined in `crates/oxi-auth-core/src/keys.rs`.
+- The JWKS cache lifetime (`JWKS_MAX_AGE_SECS`) is `300` seconds (5 minutes).
+- The interval for synchronizing metadata with PostgreSQL (`KEY_SYNC_INTERVAL_SECS`) is `5` seconds.
+- The delay before signing with a new key (`SIGNING_START_DELAY_SECS`) is `310` seconds (`300 + 2 * 5`).
+- A lagging replica can sign with the old (`retired`) key for a window of `RETIRED_SIGNING_SECS`, set to `86400` seconds (24 hours).
+- The public part of a `retired` key stays in JWKS for `RETIRED_KEY_RETENTION_SECS`, set to `90300` seconds (25 hours 5 minutes, `86400 + 3600 + 300`).
 
-**Пошаговый порядок (нулевой простой, включая переходы `EdDSA` <-> `ML-DSA-44` <-> `ML-DSA-65`):**
+**Zero-downtime rotation, including transitions between `EdDSA`, `ML-DSA-44` and `ML-DSA-65`**
 
-1. **Сгенерировать новую пару (`EdDSA`, `ML-DSA-44` или `ML-DSA-65`) (`N+1`) с новым уникальным `kid`.** Никогда не переиспользовать прежний `kid`: при несовпадении публичного ключа БД откажет с `key_rotation_mismatch` / `key_file_key_refused`.
-2. **Опубликовать публичную часть (`staged_public_keys`).** Добавить `{ "kid": "<N+1>", "alg": "<alg>", "public_x_hex": "<64|2624|3904 hex>" }` в нужный домен (`access_jwt` или `id_jwt`) в SOPS-файле (для `EdDSA` поле `"alg"` можно опустить), перерендерить файл в tmpfs на **всех** репликах и послать `SIGHUP`:
+1. **Generate a new key pair (`EdDSA`, `ML-DSA-44` or `ML-DSA-65`) for `N+1` with a new unique `kid`.** Never reuse a previous `kid`. If the public key differs, the database rejects it with `key_rotation_mismatch` / `key_file_key_refused`.
+2. **Prepublish the public key (`staged_public_keys`).** Add `{ "kid": "<N+1>", "alg": "<alg>", "public_x_hex": "<64|2624|3904 hex>" }` to the appropriate domain (`access_jwt` or `id_jwt`) in the SOPS file. For `EdDSA` you may omit `"alg"`. Render the file again on tmpfs on **every** replica and send `SIGHUP`.
    ```sh
    kill -HUP <pid>
    ```
-   Убедиться в журнале каждой реплики в появлении `key_file_reloaded` и наличии нового `kid` в `/.well-known/jwks.json` (или `/.well-known/id-token-jwks.json`).
-3. **Выдержать окно прогрева минимум 310 секунд (5 минут 10 секунд).** За это время кэши всех верификаторов (`oxi-auth-verify` 0.4.0+, поддерживающих RFC 9964 `AKP`) обновятся и начнут доверять ключу `N+1`. Если переключить активный ключ раньше, сервер сам удержит подпись на старом ключе (событие `next_key_waits`), а затем переключится автоматически после истечения 310 секунд.
-4. **Перевести `N+1` в активный ключ.** Поставить `alg = "<alg>"`, `active_kid = "<N+1>"` и `active_seed_hex = "<seed N+1>"` (убрав его из `staged_public_keys` и оставив старый публичный ключ с его `"alg"` в `retired_public_keys`), перерендерить файл на всех репликах и послать `SIGHUP`.
-5. **Проверить переход:**
-   - в журнале нет `signing_with_retired_key`, `signing_key_rejected` и `no_signing_key`;
-   - `/readyz` возвращает `200 OK`, оба поля `active_ed25519_signer` и `id_token_ed25519_signer` равны `"ok"`.
-   - если какая-то реплика не получила новый файл, она будет писать `signing_with_retired_key` (повторяется каждые 10 минут) и остановит подпись через 24 часа; доставьте файл и отправьте ей `SIGHUP`.
+   Check every replica's log for `key_file_reloaded` and look for the new `kid` at `/.well-known/jwks.json` or `/.well-known/id-token-jwks.json`.
+3. **Allow at least 310 seconds (5 minutes 10 seconds) for warm-up.** During this period all verifier caches (`oxi-auth-verify` 0.4.0+ supporting RFC 9964 `AKP`) refresh and start trusting `N+1`. If you switch the active key sooner, the server keeps signing with the old key (event `next_key_waits`) and switches automatically once the 310 seconds have elapsed.
+4. **Make `N+1` active.** Set `alg = "<alg>"`, `active_kid = "<N+1>"` and `active_seed_hex = "<seed N+1>"`. Remove the new key from `staged_public_keys` and keep the old public key with its `"alg"` in `retired_public_keys`. Render the file again on all replicas and send `SIGHUP`.
+5. **Verify the transition.**
+   - Check that the log contains none of `signing_with_retired_key`, `signing_key_rejected` or `no_signing_key`.
+   - Confirm that `/readyz` returns `200 OK` and that both `active_ed25519_signer` and `id_token_ed25519_signer` are `"ok"`.
+   - A replica missing the new file logs `signing_with_retired_key` every 10 minutes and stops signing after 24 hours. Deliver the file and send that replica `SIGHUP`.
 
-### 2.2. Экстренный отзыв скомпрометированного ключа (`revoke-key`)
+### 2.2. Emergency revocation of a compromised key (`revoke-key`)
 
-1. **Если ключ `N+1` уже предпубликован (прошло >= 310 секунд):**
-   - переведите реплики на `N+1` через `SIGHUP`, затем отзовите скомпрометированный ключ:
+1. **If `N+1` has already been prepublished and at least 310 seconds have elapsed**
+   - Switch the replicas to `N+1` using `SIGHUP` and then revoke the compromised key.
      ```sh
      oxi-auth-server revoke-key --kid <compromised_kid>
      ```
-   - команда напечатает JSON с `"revoked": true` и `revoked_at`. Все запущенные реплики увидят отзыв в течение 5 секунд (`KEY_SYNC_INTERVAL_SECS`) и немедленно уберут ключ из JWKS и из подписи.
-2. **Если компрометация активного ключа требует немедленной остановки без готовой замены:**
-   - команда без `--force` откажется отзывать единственный активный ключ (защита от случайного простоя);
-   - для немедленного отзыва выполните:
+   - The command prints JSON with `"revoked": true` and `revoked_at`. All running replicas see the revocation within 5 seconds (`KEY_SYNC_INTERVAL_SECS`) and immediately remove the key from JWKS and stop using it for signing.
+2. **If a compromised active key requires immediate shutdown of signing and no replacement is ready**
+   - Without `--force`, the command refuses to revoke the only active key to prevent accidental downtime.
+   - Run the following command to revoke it immediately.
      ```sh
      oxi-auth-server revoke-key --kid <compromised_kid> --force
      ```
-   - предупреждение: пока не будет загружен новый ключ и не пройдут 310 секунд прогрева, подпись невозможна (`no_signing_key`, `/readyz` = `503`). Сразу положите новый ключ в `OXI_AUTH_KEYRING_FILE`, разошлите `SIGHUP` на все реплики и дождитесь выхода `/readyz` из `waiting: ... s` в `200 OK`.
-3. Отозванный ключ никогда не возвращается в работу.
+   - **Warning.** Signing is unavailable until the new key is loaded and its 310-second warm-up completes (`no_signing_key`, `/readyz` returns `503`). Immediately put the new key in `OXI_AUTH_KEYRING_FILE`, send `SIGHUP` to every replica and wait for `/readyz` to change from `waiting: ... s` to `200 OK`.
+3. A revoked key can never return to service.
 
-### 2.3. Ротация `sealing_keys` и `rewrap-secrets` без простоя
+### 2.3. Rotate `sealing_keys` and run `rewrap-secrets` without downtime
 
-`sealing_keys` защищают хранимые в БД секреты TOTP (`totp_active` и `totp_pending`, включая истёкшие pending-записи до их очистки). Сервер при старте и при `SIGHUP` проверяет счётчики в БД, запрещает изменять байты уже загруженного `key_id` и делает self-test расшифровки по образцу на каждый используемый в БД `key_id`: при расхождении или раннем удалении ключа файл отвергается (`key_file_key_refused`).
+`sealing_keys` protect TOTP secrets in the database (`totp_active` and `totp_pending`, including expired pending records awaiting cleanup). At startup and on `SIGHUP`, the server checks database counts, prohibits changes to the bytes of an already loaded `key_id` and runs a decryption self-test on a sample for each `key_id` in use in the database. A mismatch or premature key removal causes rejection of the file (`key_file_key_refused`).
 
-**Пошаговый порядок:**
+**Rotation procedure**
 
-1. **Добавить новый ключ в `active_key_id`, сохранив старый в `overlap_keys`.**
-   - В SOPS-файле: `sealing_keys.active_key_id = "seal-v2"`, `active_key_hex = "<новый>"`, в `overlap_keys` добавить `{ "key_id": "seal-v1", "key_hex": "<старый>" }`.
-2. **Разложить файл на все реплики и отправить `SIGHUP` на каждую.**
-   - Проверить `key_file_reloaded` на каждой копии. Новые и обновляемые TOTP-секреты сразу начнут шифроваться ключом `seal-v2`, а старые продолжат расшифровываться через `overlap_keys`.
-3. **Запустить батчевую переупаковку в БД (`rewrap-secrets`) с тем же `--deployment-realm` (`OXI_AUTH_DEPLOYMENT_REALM`), что и на сервере:**
+1. **Set the new key in `active_key_id` and keep the old key in `overlap_keys`.**
+   - In the SOPS file, set `sealing_keys.active_key_id = "seal-v2"` and `active_key_hex = "<new>"`. In `overlap_keys`, add `{ "key_id": "seal-v1", "key_hex": "<old>" }`.
+2. **Deploy the file to all replicas and send `SIGHUP` to each one.**
+   - Check for `key_file_reloaded` on every instance. New and updated TOTP secrets immediately start using `seal-v2` for encryption. Existing secrets remain decryptable through `overlap_keys`.
+3. **Run the database rewrap in batches (`rewrap-secrets`) using the same `--deployment-realm` (`OXI_AUTH_DEPLOYMENT_REALM`) as the server.**
    ```sh
    oxi-auth-server \
      --database-url "$OXI_AUTH_DATABASE_URL" \
@@ -289,8 +289,8 @@ Standalone-сервер запускается по принципу fail-closed
      --keyring-file /run/secrets/keys.json \
      --batch-size 500
    ```
-   - При большой базе можно ограничивать шаг флагом `--max-batches <N>` и запускать повторно. Команда безопасно прерывается по `SIGINT`/`SIGTERM` после текущего батча, печатая JSON-отчёт (`rewrapped_active`, `rewrapped_pending`, `expired_pending_removed`, `remaining_by_key`, `other_keys_remaining`, `missing_keys`).
-4. **Проверить, что на старом ключе не осталось ни одной записи (`--check`):**
+   - For large databases, use `--max-batches <N>` to bound each run and repeat it. On `SIGINT` or `SIGTERM`, the command stops safely after the current batch and prints a JSON report (`rewrapped_active`, `rewrapped_pending`, `expired_pending_removed`, `remaining_by_key`, `other_keys_remaining`, `missing_keys`).
+4. **Check that no records still use the old key (`--check`).**
    ```sh
    oxi-auth-server \
      --database-url "$OXI_AUTH_DATABASE_URL" \
@@ -300,227 +300,227 @@ Standalone-сервер запускается по принципу fail-closed
      --keyring-file /run/secrets/keys.json \
      --check
    ```
-   - Убедиться, что команда завершилась с кодом `0`, `"other_keys_remaining": 0`, `"missing_keys": {}`, `"unreadable_keys": {}`. Если остались записи на старом ключе (включая истёкшие `totp_pending`), значит какая-то реплика ещё не получила `SIGHUP` со свежим файлом или не выполнена очистка: обновите файл и повторите шаг 3.
-5. **Удалить старый ключ из `overlap_keys`** и снова разослать `SIGHUP` на все реплики.
+   - Confirm exit status `0` with `"other_keys_remaining": 0`, `"missing_keys": {}` and `"unreadable_keys": {}`. If any records remain under the old key, including expired `totp_pending` records, a replica has not yet received `SIGHUP` with the new file or cleanup is incomplete. Update the file and repeat step 3.
+5. **Remove the old key from `overlap_keys`** and send `SIGHUP` to all replicas again.
 
-### 2.4. Ротация `refresh_keys` без простоя
+### 2.4. Rotate `refresh_keys` without downtime
 
-Refresh-токены не хранятся в БД и вычисляются из строки `session` и ключа из `refresh_keys`.
+The server derives refresh tokens from the `session` row and a key in `refresh_keys`. It never stores the tokens in the database.
 
-1. Добавить новый ключ в `refresh_keys.overlap_keys` на **всех** репликах и отправить `SIGHUP` (чтобы любая реплика могла проверить токен, выданный соседом).
-2. Переключить `refresh_keys.active_key_id` на новый ключ, перенести старый ключ в `overlap_keys` на всех репликах и отправить `SIGHUP`.
-3. Держать старый ключ в `overlap_keys` не меньше `--refresh-absolute-ttl-secs` (по умолчанию 30 суток), после чего удалить и отправить `SIGHUP`. Более раннее удаление принудительно разлогинит держателей старых refresh-токенов (в журнале `refresh_key_unknown`).
-
----
-
-## 3. Деградация и восстановление Valkey, PostgreSQL и бэкапа с `S3Journal`
-
-### 3.1. `/healthz` против `/readyz`
-
-Оба маршрута монтируются только в standalone-сервере (`build_router`).
-
-| Проба | HTTP-код | Что проверяет | Как использовать |
-| --- | --- | --- | --- |
-| `GET /healthz` | Всегда `200 OK` | Только то, что HTTP-цикл процесса жив (`status: "ok"`, `service`, `timestamp`). Не ходит в PostgreSQL и Valkey. | Liveness probe (перезапуск зависшего контейнера). Не использовать для балансировки трафика. |
-| `GET /readyz` | `200 OK` (`ready`) или `503` (`not_ready`) | `postgres_identity_rls`, `postgres_session_authority`, `active_ed25519_signer`, `id_token_ed25519_signer`, `breached_passwords` (`ok` / `test_list`). | Readiness probe балансировщика и gate выкладки blue/green. |
-
-### 3.2. Деградация и восстановление Valkey
-
-Valkey (9.2 или новее) является **опциональным ускорителем** краткосрочных счётчиков попыток. Длительные блокировки (серии неверных паролей и кодов 2FA) и всё постоянное состояние живут только в PostgreSQL.
-
-- **Что происходит при отказе Valkey:**
-  - Если Valkey недоступен на старте или отказал в работе, сервер один раз пишет `valkey_counting_failed` и переводит счётчики в PostgreSQL (`attempt_counts`) на `15` минут (`STAY_ON_FALLBACK = 900` секунд).
-  - `/readyz` остаётся `200 OK`, сервис продолжает работать без простоя.
-  - Переключение на 15 минут сделано намеренно, чтобы мигающий Valkey не сбрасывал короткие окна счётчиков по кругу.
-- **Исключение на старте:** если подключён Valkey версии ниже `9.2` (нет команды `INCREX`), сервер откажется стартовать (ошибка конфигурации, не сетевой сбой).
-- **Действия дежурного:**
-  1. Проверить доступность узла Valkey, сеть, TLS-сертификат и учётные данные в `OXI_AUTH_VALKEY_URL`.
-  2. Проконтролировать нагрузку на PostgreSQL (`attempt_counts`) и автовакуум на время работы без Valkey.
-  3. После восстановления Valkey перезапуск `oxi-auth-server` не нужен: сервер автоматически вернётся на Valkey по окончании 15-минутного окна.
-
-### 3.3. Деградация и восстановление PostgreSQL
-
-PostgreSQL является единственным источником истины для пользователей, сессий, прав, ключей и аудит-лога.
-
-- **Признаки отказа:** `/readyz` возвращает `503` с `postgres_identity_rls: "unavailable"` и `postgres_session_authority: "unavailable"`, в журнале появляются `postgres_unavailable`, `store_unavailable`, `signing_keys_unreadable`, `security_letters_stuck`, `audit_refusals_dropped`.
-- **Действия дежурного:**
-  1. Вывести недоступную реплику из балансировщика (если `/readyz` уже не сделал этого автоматически).
-  2. Проверить состояние PostgreSQL: доступность порта/TLS, свободное место на диске, лимит `max_connections`, наличие долгих транзакций и блокировок в `pg_stat_activity` (особенно при `busy` и `audit_rotation_failed`).
-  3. После восстановления PostgreSQL проверить:
-     - `GET /readyz` вернулся в `200 OK`;
-     - нет застрявших строк в `audit_log_rest` (при событии `audit_month_missing` проверить работу фоновой ротации партиций `audit_rotate()`);
-     - если были события `audit_write_failed` или `audit_refusals_dropped`, зафиксировать в инциденте точное окно возможного пробела в `audit_log`.
-  4. Если БД была не просто перезапущена, а **восстановлена из резервной копии** (на что указывает, в частности, `refresh_counter_behind`), немедленно перейти к процедуре раздела 3.4 и **не подавать пользовательский трафик** до проверки стираний и перевыпуска ключей.
-
-### 3.4. Работа с `S3Journal` (`oxi-auth-journal`) при восстановлении из бэкапа PostgreSQL
-
-После восстановления PostgreSQL из старой копии в таблицах могут оказаться люди, чьи данные уже были стёрты после создания бэкапа. Внешний журнал стираний (`oxi-auth-journal`, подключаемый как крейт хост-проекта) хранит подписанную цепочку строк в S3-совместимом хранилище (RustFS 1.0.5+ с версионированием и Object Lock `COMPLIANCE`) на **другой машине**, отдельно от БД (см. [crates/oxi-auth-journal/README.md](../crates/oxi-auth-journal/README.md)).
-
-**Правила эксплуатации и восстановления:**
-
-1. **Разделение прав доступа и контроль `erasure_journal_weak`:**
-   - Приложение работает под ключом сервера без `s3:DeleteObjectVersion`, `s3:GetObjectRetention`, `s3:PutBucketObjectLockConfiguration`, `s3:PutBucketVersioning` и `s3:BypassGovernanceRetention`.
-   - Отдельный ключ очистки используется только утилитой `Cleaner` (никогда не выдаётся HTTP-серверу).
-   - На старте `S3Journal` сам проверяет ограничения своего ключа и наличие Object Lock `COMPLIANCE`, фиксируя любые лишние права событием `erasure_journal_weak`.
-2. **Ротация HMAC-ключей журнала:**
-   - Ключи подписи журнала (минимум 32 случайных байта каждый) хранятся по имени. Новый ключ становится `current`, а старые обязаны оставаться в конфигурации до тех пор, пока в журнале есть подписанные ими строки.
-3. **Запрет очистки (`Cleaner`) во время чтения при восстановлении:**
-   - Перед чтением журнала из восстановленной БД остановите все задания `Cleaner`: удаление старых строк во время последовательного чтения выглядит для читателя как повреждённая цепочка (`Unreadable`).
-4. **Действия при восстановлении БД из резервной копии:**
-   - Держите приложение закрытым от пользовательского трафика до завершения повторного применения стираний.
-   - Прочитайте журнал через `S3Journal` с проверкой подписей, связей `chain/<20 digits>`, дайджестов `lines/<erasure-id>` и якоря `anchor/<20 digits>` (копия БД старше момента последнего якоря очистки не может быть проверена по журналу и должна быть отклонена).
-   - Если читатель вернул `Unreadable` и событие `erasure_journal_damaged`: проверьте указанный объект (`place`) и его исходную версию в S3-бакете с Object Lock `COMPLIANCE` и расследуйте инцидент; никогда не пропускайте повреждённый объект автоматически.
-   - После повторного применения всех стираний выпустите новые ключи подписи (`access_jwt` / `id_jwt`) и `refresh_keys`, чтобы сессии и токены, созданные после момента бэкапа или принадлежавшие стёртым людям, не действовали, и только затем откройте трафик.
-
-**Сохранение внутренних идентификаторов после стирания (`Treatment::KeepNumber`):**
-
-После завершения стирания все учётные данные, контакты, согласия, сессии и профильные поля (`display_name`, `locale`, `reason` и т.п.) удаляются или очищаются шагами модуля. Вместе с тем таблицы `audit_log`, `event_outbox`, `role_assignment`, `delegation`, `delegation_subject`, `delegation_end`, `subject_receipt`, `access_key`, `access_key_end`, `person_merge`, `erasure_request`, `erasure_book`, `erasure_step_run` и `erasure_person` обрабатываются по правилу `Treatment::KeepNumber`: их строки не удаляются и сохраняют только случайный внутренний UUID без персональных данных (а также технические статусы и метки времени). Это необходимо для целостности журнала аудита и истории отзывов ключей/делегирований, сохранения порядка слияний (`person_merge`) и идемпотентного повторного проигрывания стираний после восстановления БД из резервной копии (`erasure_*`). Срок хранения этих технических записей дополнительно ограничен регламентной очисткой: партиции `audit_log` удаляются по политике `--audit-keep-months` (`OXI_AUTH_AUDIT_KEEP_MONTHS`), а доставленные записи `event_outbox` очищаются через 7 дней. Хост-проект, встраивающий модуль, обязан зарегистрировать собственные шаги `ErasureStep` для всех своих доменных таблиц с персональными данными и явно отразить сохранение обезличенных технических UUID (`Treatment::KeepNumber`) и выбранный срок хранения `audit_log` в своей политике удаления данных.
+1. Add the new key to `refresh_keys.overlap_keys` on **all** replicas and send `SIGHUP` so that any replica can verify a token issued by a peer.
+2. Switch `refresh_keys.active_key_id` to the new key, move the old key into `overlap_keys` on all replicas and send `SIGHUP`.
+3. Keep the old key in `overlap_keys` for at least `--refresh-absolute-ttl-secs` (30 days by default), then remove it and send `SIGHUP`. Earlier removal forces holders of old refresh tokens to sign out and logs `refresh_key_unknown`.
 
 ---
 
-## 4. Реакция дежурного на каждое `error` и `warn` событие из `docs/events.md`
+## 3. Degraded operation and recovery for Valkey, PostgreSQL and backups with `S3Journal`
 
-Все события технического журнала описаны в [docs/events.md](events.md). В профилях `gdpr`, `kz-pd-strict` и `ru-fz152-strict` текст сообщения скрыт (`[REDACTED_FREE_TEXT]`), поэтому алерты и поиск всегда настраиваются по постоянному имени `name` с корреляцией по полям `trace_id`, `route_template`, `error_category` и `status_class`.
+### 3.1. `/healthz` versus `/readyz`
 
-Ошибки пользователей (неверный пароль, просроченный код) не попадают сюда как `error`/`warn`: они фиксируются в `audit_log` PostgreSQL и видны в техническом журнале лишь как `status_class: "4xx"`.
+Both routes are mounted only in the standalone server (`build_router`).
 
-### 4.1. Жизненный цикл сервера
-
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+| Probe | HTTP status | What it checks | How to use it |
 | --- | --- | --- | --- |
-| `server_failed` | `error` | Критично (алерт) | Прочитать строку `oxi-auth-server fatal error:` в stderr/журнале контейнера. Частые причины: отсутствует обязательный секрет/файл, провалилась проверка ролей/миграций БД (`oxi-auth-server migrate`), невалидный флаг запуска или занятый порт. |
-| `breach_test_list` | `warn` | Высокая в проде (алерт) | Сервер работает на тестовом списке слитых паролей (пароли не защищены от утечек). Собрать реальный файл через `breach-file collect`, выставить `OXI_AUTH_BREACH_FILE` и перезапустить реплики. |
-| `secret_file_permissions_wide` | `warn` | Высокая (алерт) | Файл доступен остальным пользователям на чтение или исполнение (`mode & 0o007 != 0`). Ограничьте доступ до `0600` или `0400`. Для сервисной группы допустимы `0640` и `0440`. При праве записи у группы или остальных пользователей сервер отклоняет файл. |
-| `mail_not_configured` | `warn` | Средняя | В `OXI_AUTH_PROVIDERS_FILE` отсутствует секция `mail`: OTP-коды, приглашения и письма безопасности не отправляются. Настроить SMTP или Resend (в `kz-pd-strict`/`ru-fz152-strict` только локальный SMTP), если проекту нужна почта. |
-| `trusted_proxies_empty` | `warn` | Средняя | Не задан `OXI_AUTH_TRUSTED_PROXIES`. Если сервис стоит за обратным прокси/Ingress, все клиенты делят один IP и один лимит попыток. Прописать CIDR прокси и перезапустить. |
-| `client_address_missing` | `warn` | Высокая | Встречается только при встраивании роутера в свой сервис без `into_make_service_with_connect_info::<SocketAddr>()`. Все пользователи попадают в один счётчик попыток. Исправить запуск Axum-сервера в коде проекта. |
+| `GET /healthz` | Always `200 OK` | Checks only that the process's HTTP loop is alive (`status: "ok"`, `service`, `timestamp`). Does not contact PostgreSQL or Valkey. | Use as a liveness probe to restart a hung container. Do not use it for traffic balancing. |
+| `GET /readyz` | `200 OK` (`ready`) or `503` (`not_ready`) | `postgres_identity_rls`, `postgres_session_authority`, `active_ed25519_signer`, `id_token_ed25519_signer`, `breached_passwords` (`ok` / `test_list`). | Use for load balancer readiness and as a blue/green deployment gate. |
 
-### 4.2. Файл ключей (`SIGHUP`)
+### 3.2. Valkey degradation and recovery
 
-Все события ниже пишутся при ошибке перезагрузки файла ключей. Старые ключи в памяти при этом **сохраняются**, трафик не прерывается, но ротация не состоялась.
+Valkey (9.2 or newer) is an **optional accelerator** for short-term attempt counts. Only PostgreSQL holds long-term lockouts (consecutive incorrect passwords and 2FA codes) and all persistent state.
 
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+- **What happens when Valkey fails**
+  - If Valkey is unavailable at startup or fails during operation, the server logs `valkey_counting_failed` once and moves the counters to PostgreSQL (`attempt_counts`) for `15` minutes (`STAY_ON_FALLBACK = 900` seconds).
+  - `/readyz` keeps returning `200 OK`. The service continues without downtime.
+  - The 15-minute fallback is intentional. It prevents intermittent Valkey outages from repeatedly resetting short counter windows.
+- **Startup exception.** If the connected Valkey version is older than `9.2` and lacks the `INCREX` command, the server refuses to start. The server classifies this as a configuration error.
+- **On-call procedure**
+  1. Check the Valkey node's availability, networking, TLS certificate and the credentials in `OXI_AUTH_VALKEY_URL`.
+  2. Monitor PostgreSQL load (`attempt_counts`) and autovacuum while Valkey is down.
+  3. After Valkey recovers, leave `oxi-auth-server` running. The server automatically switches back to Valkey at the end of the 15-minute window.
+
+### 3.3. PostgreSQL degradation and recovery
+
+PostgreSQL is the sole source of truth for users, sessions, permissions, keys and the audit log.
+
+- **Failure symptoms.** `/readyz` returns `503` with `postgres_identity_rls: "unavailable"` and `postgres_session_authority: "unavailable"`. The logs show `postgres_unavailable`, `store_unavailable`, `signing_keys_unreadable`, `security_letters_stuck` and `audit_refusals_dropped`.
+- **On-call procedure**
+  1. Remove the unavailable replica from the load balancer if `/readyz` has not already done so automatically.
+  2. Check PostgreSQL port and TLS connectivity, free disk space, the `max_connections` limit, long-running transactions and locks in `pg_stat_activity`, especially when `busy` and `audit_rotation_failed` appear.
+  3. After PostgreSQL recovers, perform the following checks.
+     - Verify that `GET /readyz` returns `200 OK` again.
+     - Check for rows stuck in `audit_log_rest`. If `audit_month_missing` appears, check the background partition rotation task `audit_rotate()`.
+     - If `audit_write_failed` or `audit_refusals_dropped` occurred, record the exact time window of the potential gap in `audit_log` in the incident report.
+  4. Distinguish a simple restart from a **restore from backup**. A `refresh_counter_behind` event can indicate a restore. If the database was restored, immediately follow section 3.4. **Keep user traffic off** until you have verified erasures and reissued keys.
+
+### 3.4. Using `S3Journal` (`oxi-auth-journal`) when restoring a PostgreSQL backup
+
+Restoring PostgreSQL from an older backup can bring back records of people whose data was erased after the backup was taken. The external erasure journal (`oxi-auth-journal`, linked as a crate by the host project) keeps a signed chain of entries in S3-compatible storage (RustFS 1.0.5+ with versioning and Object Lock `COMPLIANCE`) on **a different machine**, separate from the database. See [crates/oxi-auth-journal/README.md](../crates/oxi-auth-journal/README.md).
+
+**Operating and recovery rules**
+
+1. **Separate access rights and monitor `erasure_journal_weak`.**
+   - The application uses a server key without `s3:DeleteObjectVersion`, `s3:GetObjectRetention`, `s3:PutBucketObjectLockConfiguration`, `s3:PutBucketVersioning` or `s3:BypassGovernanceRetention` permissions.
+   - Only the `Cleaner` utility uses the separate cleanup key. Never give it to the HTTP server.
+   - At startup, `S3Journal` checks its key restrictions and verifies that Object Lock `COMPLIANCE` is enabled. It reports any excess privileges through `erasure_journal_weak`.
+2. **Rotate journal HMAC keys.**
+   - Store journal signing keys by name. Each must contain at least 32 random bytes. The new key becomes `current`. Keep older keys in the configuration for as long as the journal contains entries they signed.
+3. **Disable cleanup (`Cleaner`) during recovery reads.**
+   - Stop all `Cleaner` jobs before reading the journal from the restored database. Deleting old entries during sequential reading makes the chain appear damaged to the reader (`Unreadable`).
+4. **Recover the database from a backup.**
+   - Keep the application closed to user traffic until you finish replaying erasures.
+   - Read the journal through `S3Journal`. Verify signatures, `chain/<20 digits>` links, `lines/<erasure-id>` digests and the `anchor/<20 digits>` anchor. A database backup older than the last cleanup anchor cannot be verified against the journal and must be rejected.
+   - If the reader returns `Unreadable` and emits `erasure_journal_damaged`, inspect the specified object (`place`) and its original version in the S3 bucket with Object Lock `COMPLIANCE`. Investigate the incident. Never skip a damaged object automatically.
+   - After replaying all erasures, issue new signing keys (`access_jwt` / `id_jwt`) and `refresh_keys` to invalidate sessions and tokens created after the backup or belonging to erased people. Only then reopen traffic.
+
+**Retention of internal identifiers after erasure (`Treatment::KeepNumber`)**
+
+When erasure finishes, the module's steps have removed or cleared all credentials, contacts, consents, sessions and profile fields (`display_name`, `locale`, `reason` and similar fields). The tables `audit_log`, `event_outbox`, `role_assignment`, `delegation`, `delegation_subject`, `delegation_end`, `subject_receipt`, `access_key`, `access_key_end`, `person_merge`, `erasure_request`, `erasure_book`, `erasure_step_run` and `erasure_person` follow `Treatment::KeepNumber`. Their rows remain and retain only a random internal UUID without personal data, along with technical status and timestamps. This preserves audit log integrity, the history of key and delegation revocations, merge ordering (`person_merge`) and idempotent erasure replay after database recovery (`erasure_*`). Scheduled cleanup further limits retention of these technical records. The server drops `audit_log` partitions under the `--audit-keep-months` policy (`OXI_AUTH_AUDIT_KEEP_MONTHS`) and removes delivered `event_outbox` entries after 7 days. A host project embedding the module must register its own `ErasureStep` implementations for all domain tables containing personal data. Its deletion policy must explicitly cover retention of de-identified technical UUIDs (`Treatment::KeepNumber`) and the chosen retention period for `audit_log`.
+
+---
+
+## 4. On-call response to every `error` and `warn` event in `docs/events.md`
+
+[docs/events.md](events.md) lists all technical log events. The `gdpr`, `kz-pd-strict` and `ru-fz152-strict` profiles hide message text (`[REDACTED_FREE_TEXT]`). Always configure alerts and searches by the stable `name` and correlate events using `trace_id`, `route_template`, `error_category` and `status_class`.
+
+User mistakes such as an incorrect password or expired code do not appear here at `error` or `warn` level. PostgreSQL records them in `audit_log`. The technical log shows only `status_class: "4xx"`.
+
+### 4.1. Server lifecycle
+
+| Event (`name`) | Level | Urgency | On-call response |
 | --- | --- | --- | --- |
-| `key_file_unreadable` | `error` | Высокая (алерт) | Проверить наличие файла `OXI_AUTH_KEYRING_FILE`, точку монтирования tmpfs, владельца и права чтения (обычно `0400`/`0440`), а также завершённость рендера SOPS. После исправления повторить `SIGHUP`. |
-| `key_file_syntax_error` | `error` | Высокая (алерт) | Сломан синтаксис JSON или дублируется поле (часто при неатомарной записи файла). Писать файл только атомарным `rename` из временного файла в том же tmpfs, проверить JSON и повторить `SIGHUP`. |
-| `key_file_unknown_field` | `error` | Высокая | В файле есть поле, неизвестное данной версии сервера (например, устаревшее поле `paseto_v4_public` или опечатка). Убрать лишнее поле и повторить `SIGHUP`. |
-| `key_file_missing_field` | `error` | Высокая | Отсутствует обязательная секция или поле (`access_jwt`, `id_jwt`, `sealing_keys`, `refresh_keys`). Восстановить полную структуру и повторить `SIGHUP`. |
-| `key_file_wrong_value` | `error` | Высокая | Неверный формат `kid`, неподдерживаемый `alg`, длина/формат hex-ключа (seed 64 hex; `public_x_hex` 64 hex для `EdDSA`, 2624 hex для `ML-DSA-44`, 3904 hex для `ML-DSA-65`) или попытка активировать `ML-DSA-65` для `access_jwt` при включённом `--access-token-cookie`. Исправить значение по номеру строки из сообщения и повторить `SIGHUP`. |
-| `key_file_key_refused` | `error` | Высокая (алерт) | Причины: 1) попытка вернуть ранее отозванный/архивный `kid`, 2) другой публичный ключ под существующим `kid` или изменённые байты `key_hex` под уже загруженным `key_id` в `sealing_keys`/`refresh_keys`, 3) ошибка self-test расшифровки хранимых TOTP-секретов, 4) из `sealing_keys` убран ключ, которым ещё зашифрованы записи `totp_active`/`totp_pending` в БД. Для 1 и 2 создать новый ключ с новым `kid`/`key_id`; для 3 проверить `key_hex`; для 4 вернуть ключ в `overlap_keys`, выполнить `rewrap-secrets` до чистого `--check` и только потом удалить. |
+| `server_failed` | `error` | Critical (alert) | Read the `oxi-auth-server fatal error:` line in stderr or the container log. Common causes include a missing required secret or file, failed database role or migration checks (`oxi-auth-server migrate`), an invalid startup flag or a port already in use. |
+| `breach_test_list` | `warn` | High in production (alert) | The server is using a test breach list, which leaves passwords unprotected against known leaks. Build a real file with `breach-file collect`, set `OXI_AUTH_BREACH_FILE` and restart the replicas. |
+| `secret_file_permissions_wide` | `warn` | High (alert) | Other users can read or execute the file (`mode & 0o007 != 0`). Restrict permissions to `0600` or `0400`. For a service group, `0640` and `0440` are acceptable. The server rejects the file if the group or other users have write access. |
+| `mail_not_configured` | `warn` | Medium | The `OXI_AUTH_PROVIDERS_FILE` file lacks a `mail` section. OTP codes, invitations and security emails are not sent. Configure SMTP or Resend if the project needs email. Only local SMTP is allowed under `kz-pd-strict`/`ru-fz152-strict`. |
+| `trusted_proxies_empty` | `warn` | Medium | `OXI_AUTH_TRUSTED_PROXIES` is unset. Behind a reverse proxy or ingress, all clients share one IP and one attempt limit. Configure the proxy CIDR and restart. |
+| `client_address_missing` | `warn` | High | This occurs only when embedding the router in a service without `into_make_service_with_connect_info::<SocketAddr>()`. All users share one attempt counter. Fix the Axum server startup code in the host project. |
 
-### 4.3. Ключи подписи Ed25519
+### 4.2. Key file (`SIGHUP`)
 
-Повторяются в журнале каждые 10 минут, пока состояние сохраняется; по завершении проблемы пишется `signing_keys_in_order`.
+All events below indicate a key file reload failure. The previous keys **remain in memory** and traffic continues uninterrupted, but the rotation did not take effect.
 
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+| Event (`name`) | Level | Urgency | On-call response |
 | --- | --- | --- | --- |
-| `no_signing_key` | `error` | Критично (алерт P1) | Нет ключа с правом подписи, `/readyz` = `503`, все входы и обновления токенов отказывают. Срочно выложить новый ключ в `OXI_AUTH_KEYRING_FILE` на все реплики, отправить `SIGHUP` и дождаться прогрева (310 секунд). |
-| `signing_key_rejected` | `error` | Высокая (алерт) | Ключ в файле противоречит метаданным в таблице `signing_keys` PostgreSQL (например, конфликт публичной части для `kid`). Сгенерировать новый ключ с новым `kid`, выложить и послать `SIGHUP`. |
-| `signing_keys_unreadable` | `error` | Критично (алерт) | Фоновая синхронизация (раз в 5 секунд) не смогла прочитать `signing_keys` из PostgreSQL. Реплика работает на старом кэше и **не узнает об отзыве ключей**. Восстановить PostgreSQL и проверить связь. |
-| `new_key_waits` | `warn` | Средняя | Новый ключ опубликован в JWKS, но окно `SIGNING_START_DELAY_SECS` (310 секунд) ещё не прошло, старого активного ключа нет, `/readyz` держит `503` и показывает остаток секунд. Дождаться истечения таймера. |
-| `signing_with_retired_key` | `warn` | Высокая | Данная реплика не получила новый файл ключей после ротации на соседях и подписывает `retired`-ключом (осталось <= 24 часа до остановки подписи). Доставить актуальный `OXI_AUTH_KEYRING_FILE` и отправить `SIGHUP`. |
+| `key_file_unreadable` | `error` | High (alert) | Check that `OXI_AUTH_KEYRING_FILE` exists, tmpfs is mounted, the owner and read permissions (usually `0400`/`0440`) are correct, and SOPS has finished rendering the file. Fix the problem and send `SIGHUP` again. |
+| `key_file_syntax_error` | `error` | High (alert) | Invalid JSON syntax or a duplicate field, often caused by a non-atomic write. Always write to a temporary file on the same tmpfs and replace the file with an atomic `rename`. Check the JSON and repeat `SIGHUP`. |
+| `key_file_unknown_field` | `error` | High | The file contains a field this server version does not recognize, such as the obsolete `paseto_v4_public` field or a misspelled name. Remove the extra field and repeat `SIGHUP`. |
+| `key_file_missing_field` | `error` | High | A required section or field is missing (`access_jwt`, `id_jwt`, `sealing_keys`, `refresh_keys`). Restore the complete structure and repeat `SIGHUP`. |
+| `key_file_wrong_value` | `error` | High | Check for an invalid `kid` format, unsupported `alg`, incorrect hex key length or format (64 hex digits for the seed, `public_x_hex` requires 64 hex digits for `EdDSA`, 2624 for `ML-DSA-44` and 3904 for `ML-DSA-65`), or an attempt to activate `ML-DSA-65` for `access_jwt` with `--access-token-cookie` enabled. Correct the value at the line number in the message and repeat `SIGHUP`. |
+| `key_file_key_refused` | `error` | High (alert) | Possible causes are (1) reuse of a revoked or archived `kid`, (2) a different public key under an existing `kid` or changed `key_hex` bytes under a loaded `key_id` in `sealing_keys`/`refresh_keys`, (3) failed decryption self-test for stored TOTP secrets, or (4) removal from `sealing_keys` of a key still used for database rows in `totp_active`/`totp_pending`. For 1 and 2, generate a new key with a new `kid`/`key_id`. For 3, check `key_hex`. For 4, put the key back in `overlap_keys`, run `rewrap-secrets` until `--check` is clean and only then remove the key. |
 
-### 4.4. Ошибки обработки HTTP-запросов
+### 4.3. Ed25519 signing keys
 
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+These events recur in the log every 10 minutes while the condition persists. The server logs `signing_keys_in_order` when the problem clears.
+
+| Event (`name`) | Level | Urgency | On-call response |
 | --- | --- | --- | --- |
-| `store_unavailable` | `error` | Критично (алерт) | Не ответил PostgreSQL или не удалось отправить обязательное письмо. Проверить наличие соседних `postgres_unavailable` или `mail_*` событий по тому же `trace_id` и восстановить соответствующую зависимость. |
-| `background_jobs_dropped` | `error` | Высокая (алерт) | Очередь фоновых задач после ответа (поиск по имени проекта `PersonFinder` и фоновая отправка писем) переполнена или задачи превысили 30 секунд. Проверить перебор номеров по `POST /v1/auth/own/{way}/start`, скорость БД проекта и почтовый сервер. |
-| `person_finder_failed` | `error` | Высокая (алерт) | Порт `PersonFinder` хост-проекта вернул ошибку или не ответил за 5 секунд (`error_category` = `upstream` или `timeout`). Проверить БД или сервис поиска карт/билетов хост-проекта и сетевую связность. |
-| `busy` | `error` | Средняя (алерт при серии) | Конкурентное изменение прав той же организации не успело получить блокировку очереди; ничего не записано, повтор клиента успешен. При единичных событиях ничего не делать; при серии искать долгую транзакцию в `pg_stat_activity`. |
-| `oauth_upstream_error` | `error` | Средняя (алерт при серии) | Внешний провайдер входа (Google, Apple, GitHub, Telegram, OIDC) не ответил или вернул сбой. Проверить доступность провайдера, исходящий TLS и сроки действия его секретов/сертификатов. |
-| `merge_rule_failed` | `error` | Высокая (алерт) | Политика слияния записей хост-проекта (`MergePolicy`) не смогла ответить, слияние отклонено (`503`). Проверить сервис или обработчик `MergePolicy` в проекте и сетевую связность. |
-| `password_hash_failed` | `error` | Критично (алерт) | Сбой Argon2id при хэшировании пароля. Проверить доступную RAM контейнера (OOM/лимиты памяти) и значение `--password-parallel`. |
-| `password_queue_full` | `error` | Средняя (алерт при повторе) | Очередь Argon2id переполнена сверх `--password-max-wait-secs`; клиенты получили `503` без списания попытки. На одиночный пик реагировать не нужно; при регулярных повторах добавить CPU/реплики или аккуратно поднять `OXI_AUTH_PASSWORD_MAX_WAIT_SECS` и проверить наличие атаки перебором. |
-| `password_check_unavailable` | `error` | Высокая (алерт) | Не удалось проверить новый пароль по `OXI_AUTH_BREACH_FILE`; пароль не сохранён (fail-closed). Проверить целостность файла командой `oxi-auth-server breach-file check --file ...`, права доступа и состояние диска/монтирования. |
-| `serialization_error` | `error` | Высокая (алерт) | Не удалось декодировать/закодировать сохранённую запись БД или ответ. Сохранить `trace_id` и `route_template`, проверить версию схемы/данных и завести баг-репорт. |
-| `sealing_error` | `error` | Критично (алерт) | Не удалось расшифровать запечатанный секрет (TOTP или запечатанный ответ). Проверить, что на **всех** репликах идентичны `sealing_keys` (включая `overlap_keys`) и `OXI_AUTH_DEPLOYMENT_REALM`. |
-| `invalid_config` | `error` | Высокая (алерт) | Неверная или отсутствующая настройка для вызванного маршрута (`route_template`, 4xx). Сверить конфиг провайдеров/сайтов/почты/прав и исправить настройку. |
-| `invalid_totp_config` | `error` | Высокая | Ошибка конфигурации TOTP-параметров. Исправить параметры TOTP и перепроверить маршрут. |
-| `key_rotation_mismatch` | `error` | Высокая (алерт) | Противоречие между ключом в файле и `signing_keys` в PostgreSQL. Сравнить `kid` и публичные части, выпустить новый ключ с новым `kid`. |
-| `request_failed` | `error` | Высокая (алерт) | Непредусмотренная внутренняя ошибка обработки запроса. Зафиксировать `trace_id`, `route_template` и `status_class`, завести баг-репорт. |
+| `no_signing_key` | `error` | Critical (alert P1) | No key is authorized to sign. `/readyz` returns `503` and all sign-ins and token refreshes fail. Immediately deploy a new key in `OXI_AUTH_KEYRING_FILE` to every replica, send `SIGHUP` and wait for warm-up (310 seconds). |
+| `signing_key_rejected` | `error` | High (alert) | The key in the file conflicts with metadata in the PostgreSQL `signing_keys` table, for example a public key mismatch for a `kid`. Generate a new key with a new `kid`, deploy it and send `SIGHUP`. |
+| `signing_keys_unreadable` | `error` | Critical (alert) | Background synchronization (every 5 seconds) failed to read `signing_keys` from PostgreSQL. The replica is using the old cache and **will not learn of key revocations**. Restore PostgreSQL and check connectivity. |
+| `new_key_waits` | `warn` | Medium | The new key is published in JWKS, but the `SIGNING_START_DELAY_SECS` window (310 seconds) has not elapsed and no previous active key is available. `/readyz` continues to return `503` and shows the remaining seconds. Wait for the timer to expire. |
+| `signing_with_retired_key` | `warn` | High | This replica did not receive the new key file after rotation on its peers and is signing with a `retired` key. Signing will stop in at most 24 hours. Deliver the current `OXI_AUTH_KEYRING_FILE` and send `SIGHUP`. |
 
-### 4.5. Верификатор токенов, пароли при входе и кросс-сайтовые запросы
+### 4.4. HTTP request processing errors
 
-В сервисе с `oxi-auth-verify` сигнал `access_keys_not_loaded` уровня `warn` требует срочной проверки DNS, TLS и доступа к `/.well-known/jwks.json`. Через час после последней успешной загрузки ключей сервис начнёт отвечать `503 keys_unavailable`.
-
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+| Event (`name`) | Level | Urgency | On-call response |
 | --- | --- | --- | --- |
-| `imported_passwords_off` | `error` | Средняя | Пользователь со старым импортированным хэшем получил отказ при входе, потому что выключен `OXI_AUTH_IMPORTED_PASSWORDS`. Включить `OXI_AUTH_IMPORTED_PASSWORDS=true` на период миграции или предложить пользователю восстановление пароля. |
-| `password_hash_not_replaced` | `warn` | Средняя | Старый импортированный хэш не удалось перезаписать на Argon2id после успешного входа (пользователь вошёл, следующая попытка повторит замену). Проверить доступность и блокировки PostgreSQL. |
-| `password_advice_unavailable` | `warn` | Средняя | При входе не удалось проверить пароль по файлу утечек (вход прошёл, но совет сменить пароль не выдан). Проверить `OXI_AUTH_BREACH_FILE` и диск. |
-| `origin_differs_from_host` | `warn` | Средняя | Изменяющий запрос отклонён, так как заголовки `Origin` и `Host` указывают на разные сайты. Если жалуются легитимные пользователи, проверить, что обратный прокси сохраняет `Host` и что сайт прописан в `OXI_AUTH_TRUSTED_ORIGINS` / `sites`. |
+| `store_unavailable` | `error` | Critical (alert) | PostgreSQL did not respond or a required email could not be sent. Check for nearby `postgres_unavailable` or `mail_*` events with the same `trace_id` and restore the affected dependency. |
+| `background_jobs_dropped` | `error` | High (alert) | The post-response background queue (lookup by project-specific name via `PersonFinder` and background email delivery) is full or jobs exceeded 30 seconds. Check for repeated number guessing at `POST /v1/auth/own/{way}/start`, slow project database queries and mail server problems. |
+| `person_finder_failed` | `error` | High (alert) | The host project's `PersonFinder` port returned an error or failed to respond within 5 seconds (`error_category` is `upstream` or `timeout`). Check the host project's database or card/ticket lookup service and network connectivity. |
+| `busy` | `error` | Medium (alert on a series of events) | A concurrent rights change for the same organization timed out waiting for the queue lock. Nothing was written and the client retry succeeds. No action is needed for isolated events. For a series of events, look for a long-running transaction in `pg_stat_activity`. |
+| `oauth_upstream_error` | `error` | Medium (alert on a series of events) | An external sign-in provider (Google, Apple, GitHub, Telegram or OIDC) did not respond or returned an error. Check provider availability, outbound TLS and the expiry dates of its secrets and certificates. |
+| `merge_rule_failed` | `error` | High (alert) | The host project's record merge policy (`MergePolicy`) could not return a decision. The merge was refused (`503`). Check the project's `MergePolicy` service or handler and network connectivity. |
+| `password_hash_failed` | `error` | Critical (alert) | Argon2id failed while hashing a password. Check available container RAM, out-of-memory events, memory limits and `--password-parallel`. |
+| `password_queue_full` | `error` | Medium (alert on recurrence) | The Argon2id queue exceeded `--password-max-wait-secs`. Clients received `503` without consuming an attempt. An isolated spike needs no action. For recurring events, add CPU capacity or replicas, or carefully increase `OXI_AUTH_PASSWORD_MAX_WAIT_SECS`, and check for brute-force attempts. |
+| `password_check_unavailable` | `error` | High (alert) | Checking a new password against `OXI_AUTH_BREACH_FILE` failed. The server failed closed and did not save the password. Verify file integrity with `oxi-auth-server breach-file check --file ...` and check permissions, disk and mount status. |
+| `serialization_error` | `error` | High (alert) | Failed to decode or encode a stored database record or response. Record `trace_id` and `route_template`, check schema and data versions and file a bug report. |
+| `sealing_error` | `error` | Critical (alert) | A sealed secret (TOTP or a sealed response) could not be decrypted. Verify that **all** replicas have identical `sealing_keys` (including `overlap_keys`) and `OXI_AUTH_DEPLOYMENT_REALM`. |
+| `invalid_config` | `error` | High (alert) | A setting for the requested route is missing or invalid (`route_template`, 4xx). Review provider, site, mail and permission configuration and correct the setting. |
+| `invalid_totp_config` | `error` | High | TOTP configuration error. Correct the TOTP parameters and check the route again. |
+| `key_rotation_mismatch` | `error` | High (alert) | The key file conflicts with `signing_keys` in PostgreSQL. Compare the `kid` and public keys. Issue a new key with a new `kid`. |
+| `request_failed` | `error` | High (alert) | Unexpected internal request processing error. Record `trace_id`, `route_template` and `status_class` and file a bug report. |
 
-(Событие `cross_site_request` пишется на уровне `info`: одиночные срабатывания нормальны, всплеск может указывать на попытку CSRF-атаки.)
+### 4.5. Token verifier, sign-in passwords and cross-site requests
 
-### 4.6. События безопасности
+In a service using `oxi-auth-verify`, the `access_keys_not_loaded` event at `warn` level requires an immediate check of DNS, TLS and access to `/.well-known/jwks.json`. One hour after the last successful key download, the service starts returning `503 keys_unavailable`.
 
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+| Event (`name`) | Level | Urgency | On-call response |
 | --- | --- | --- | --- |
-| `session_theft_detected` | `warn` | Высокая (алерт) | Повторно предъявлен старый refresh-токен вне окна ретрая или BFF-токен пришёл с чужой подписью; вся сессия закрыта. Одиночное событие возможно из-за сбойного мобильного клиента; серия событий означает кражу токенов, проверить `audit_log` тенанта (`refresh_token_reused`). |
-| `second_factor_locked` | `warn` | Высокая (алерт) | 100 неверных кодов 2FA подряд при уже верном пароле; вход с неизвестных устройств заблокирован до подтверждения кодом по почте. Пользователю отправлено письмо. Серия событий указывает на целевую атаку с украденными паролями. |
-| `password_locked` | `warn` | Средняя (алерт при всплеске) | 100 неверных паролей подряд; неизвестные устройства заблокированы, доверенные продолжают работать, пользователю ушло письмо. Массовые события означают credential stuffing, проверить `trusted_proxies` и трафик на периметре. |
-| `operator_key_outside` | `error` | Критично (алерт P1) | Ключ роли Operator предъявлен на обычном сетевом порту вместо `OperatorDoor` (отклонён). Ключ либо утёк, либо попал в конфиг обычного клиента. Немедленно отозвать через `oxi-auth-server operator-key revoke --key ...` и провести расследование утечки. |
-| `operator_door_failed` | `error` | Высокая (алерт) | Есть рабочий ключ Operator, но сокет `OperatorDoor` не открылся (остальной сервис работает). Проверить права каталога (`0750`/`2750`), владельца, группу и отсутствие конфликта имени сокета с другой репликой. |
-| `operator_door_shut_by_term` | `error` | Высокая (алерт) | Истёк срок последнего ключа Operator, дверь оператора закрыта. Выпустить новый ключ командой `oxi-auth-server operator-key issue --key-file /dev/shm/key` на сервере (дверь откроется за 5 секунд). |
-| `operator_key_ends_soon` | `warn` | Средняя (тикет) | Последний ключ Operator истекает в ближайшие 14 дней (повторяется раз в сутки). Выполнить плановую замену через `oxi-auth-server operator-key replace --key <prefix> --key-file /dev/shm/key`. |
+| `imported_passwords_off` | `error` | Medium | A user with a legacy imported hash was refused sign-in because `OXI_AUTH_IMPORTED_PASSWORDS` is disabled. Set `OXI_AUTH_IMPORTED_PASSWORDS=true` for the duration of the migration or offer password recovery. |
+| `password_hash_not_replaced` | `warn` | Medium | The server could not replace the legacy imported hash with Argon2id after successful sign-in. The user signed in and the server will retry replacement at the next attempt. Check PostgreSQL availability and locks. |
+| `password_advice_unavailable` | `warn` | Medium | The server could not check the password against the breach file during sign-in. Sign-in succeeded but no password change advice was issued. Check `OXI_AUTH_BREACH_FILE` and the disk. |
+| `origin_differs_from_host` | `warn` | Medium | A state-changing request was rejected because `Origin` and `Host` refer to different sites. If legitimate users report this, check that the reverse proxy preserves `Host` and the site is listed in `OXI_AUTH_TRUSTED_ORIGINS` / `sites`. |
 
-### 4.7. Почта и письма безопасности
+(The server logs `cross_site_request` at `info` level. Isolated events are normal. A spike may indicate an attempted CSRF attack.)
 
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+### 4.6. Security events
+
+| Event (`name`) | Level | Urgency | On-call response |
 | --- | --- | --- | --- |
-| `security_letters_stuck` | `error` | Критично (алерт) | Курьер не может прочитать очередь `security_letter` из PostgreSQL (повторяет каждые 30 секунд). Восстановить доступность PostgreSQL. |
-| `leaving_entrance_finish_failed` | `warn` | Средняя | Не удалось завершить отложенное удаление контакта или внешнего аккаунта для одного человека; пакет продолжил обработку остальных. Проверить логи PostgreSQL и блокировки, следующий проход повторит попытку автоматически. |
-| `security_letter_expired` | `warn` | Высокая (алерт) | Письма безопасности не удалось доставить за 24 часа и они удалены (без секции `mail` событие приходит ежедневно). Проверить предшествующие события `mail_*` или настроить секцию `mail`. |
-| `mail_server_unreachable` | `warn` | Высокая (алерт) | Нет TCP-соединения с SMTP/Resend или обрыв. Проверить почтовый сервер, DNS и сетевые правила. |
-| `mail_server_timeout` | `warn` | Высокая | Почтовый сервер не уложился в таймаут (письмо могло успеть уйти). Проверить задержки SMTP/Resend и при необходимости увеличить `timeout_secs` в конфиге почты. |
-| `mail_deferred` | `warn` | Средняя | Временный отказ почтового сервера (`4xx` / rate limit). Подождать автоповтора; если длится, проверить квоты и лимиты на почтовом шлюзе. |
-| `mail_encryption_failed` | `warn` | Высокая (алерт) | Не удалось установить TLS или не прошёл сертификат. Проверить `host`, `encryption` и `trusted_ca_file` в секции `mail`, а также срок действия сертификата SMTP. |
-| `mail_credentials_refused` | `warn` | Высокая (алерт) | Почтовый сервер отклонил логин/пароль или API-ключ. Обновить учётные данные в `OXI_AUTH_PROVIDERS_FILE`. |
-| `mail_sender_refused` | `warn` | Высокая (алерт) | Сервер не разрешает отправку с адреса `sender`. Разрешить отправителя на SMTP/Resend или сменить адрес `sender` в конфиге. |
-| `mail_sender_missing` | `warn` | Высокая | Ни у места, ни у проекта не задан адрес отправителя. Добавить `sender` в секцию `mail`. |
-| `mail_recipient_refused` | `warn` | Низкая (алерт при серии) | Адрес получателя невалиден или отклонён сервером. Одиночные случаи вызваны опечатками пользователей; при всплеске проверить репутацию IP и настройки релея. |
-| `mail_content_refused` | `warn` | Высокая | Почтовый сервер отверг содержимое письма (спам-фильтр/политика). Проверить шаблоны писем, SPF/DKIM/DMARC и репутацию домена. |
-| `mail_template_failed` | `warn` | Высокая (алерт) | Отсутствует или сломан шаблон письма для вида/языка. Исправить шаблон и выкатить обновление. |
-| `mail_data_mismatch` | `warn` | Высокая | Данные письма не соответствуют его типу. Завести баг-репорт. |
-| `mail_subject_invalid` | `warn` | Высокая | В теме письма обнаружен перенос строки или управляющий символ. Проверить шаблоны/название сервиса и завести баг-репорт. |
-| `mail_duplicate` | `warn` | Информационно | Письмо с таким idempotency-ключом уже принято провайдером. Действий не требуется. |
-| `invitation_mail_failed` | `warn` | Высокая | Письмо с приглашением не удалось доставить почтовому серверу. Проверить соседнее событие `mail_*` и перевыпустить приглашение после восстановления почты. |
+| `session_theft_detected` | `warn` | High (alert) | An old refresh token was presented outside the retry window or a BFF token arrived with a different signature. The entire session was closed. A malfunctioning mobile client can cause an isolated event. A series indicates token theft. Check the tenant's `audit_log` for `refresh_token_reused`. |
+| `second_factor_locked` | `warn` | High (alert) | After a correct password, 100 consecutive incorrect 2FA codes blocked sign-in from unknown devices until the user confirms by email code. The server sent the user an email. Repeated events indicate a targeted attack using stolen passwords. |
+| `password_locked` | `warn` | Medium (alert on a spike) | After 100 consecutive incorrect passwords, unknown devices are blocked, trusted devices continue to work and the server sends the user an email. Widespread events indicate credential stuffing. Check `trusted_proxies` and traffic at the perimeter. |
+| `operator_key_outside` | `error` | Critical (alert P1) | An Operator key was presented on the ordinary network port instead of `OperatorDoor` and rejected. The key may have leaked or been included in an ordinary client's configuration. Revoke it immediately with `oxi-auth-server operator-key revoke --key ...` and investigate the leak. |
+| `operator_door_failed` | `error` | High (alert) | A valid Operator key exists, but the `OperatorDoor` socket did not open. The rest of the service is running. Check directory permissions (`0750`/`2750`), owner, group and whether another replica uses the same socket name. |
+| `operator_door_shut_by_term` | `error` | High (alert) | The last Operator key expired and the operator door closed. Issue a new key on the server with `oxi-auth-server operator-key issue --key-file /dev/shm/key`. The door will open within 5 seconds. |
+| `operator_key_ends_soon` | `warn` | Medium (ticket) | The last Operator key expires within 14 days. This event recurs daily. Rotate the key as scheduled with `oxi-auth-server operator-key replace --key <prefix> --key-file /dev/shm/key`. |
 
-### 4.8. Хранилища (PostgreSQL, Valkey, аудит, outbox)
+### 4.7. Email and security notifications
 
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+| Event (`name`) | Level | Urgency | On-call response |
 | --- | --- | --- | --- |
-| `postgres_unavailable` | `error` | Критично (алерт P1) | `/readyz` не получил ответа от PostgreSQL и вернул `503`. Выполнить процедуру восстановления PostgreSQL (раздел 3.3). |
-| `valkey_counting_failed` | `error` | Средняя (алерт) | Valkey отказал; счётчики переведены в PostgreSQL на 15 минут. Сервис продолжает работу. Восстановить Valkey (раздел 3.2). |
-| `event_not_taken` | `error` | Высокая (алерт) | Проект не принял событие из `event_outbox`; последующие события ждут в очереди, пауза ретрая растёт до 5 минут. Исправить обработчик событий в хост-проекте и проверить, что очередь начала разбираться. |
-| `audit_refusals_dropped` | `error` | Высокая (алерт) | Часть отказов не попала в `audit_log` (сбой БД или переполнение буфера отказов; пишется не чаще раза в 10 секунд и сводкой при остановке). Восстановить PostgreSQL, проверить нагрузку и зафиксировать окно пробела. |
-| `audit_rotation_failed` | `error` | Высокая | Не удалось подготовить будущие месячные партиции `audit_log` (повтор через час, запас 3 месяца). Если повторяется, найти долгую транзакцию, удерживающую блокировку `audit_log` / `audit_log_rest` (часто резервное копирование или аналитический запрос). |
-| `audit_month_missing` | `error` | Высокая (алерт) | Записи попали в `audit_log_rest`, потому что партиция месяца не создана (данные не потеряны). Проверить, почему не отрабатывает `audit_rotate()`, и сверить системные часы (NTP) на серверах. |
-| `audit_write_failed` | `error` | Критично (алерт) | Действие пользователя не записалось в `audit_log`. Восстановить PostgreSQL и задокументировать время возможного пробела в аудит-логе. |
-| `database_connections_short` | `warn` | Высокая | На старте обнаружено, что две копии сервера при деплое могут исчерпать `max_connections` PostgreSQL. Поднять `max_connections` (учитывая `superuser_reserved_connections` и `reserved_connections`) или уменьшить пулы проекта. |
-| `database_pool_small` | `warn` | Средняя | Настроенный пул БД меньше 10 соединений, под нагрузкой запросы будут ждать. В продакшене увеличить размер пула минимум до 10. |
-| `refresh_key_unknown` | `warn` | Высокая (алерт) | Получен refresh-токен, подписанный ключом, которого нет в `refresh_keys`. Сверить одинаковость `refresh_keys` (включая `overlap_keys`) на всех репликах и вернуть удалённый раньше срока ключ. |
-| `refresh_counter_behind` | `warn` | Критично (если не было бэкапа) | Счётчик в refresh-токене новее, чем в строке `session`: таблица `session` откачена в прошлое. Если только что восстанавливали бэкап, ожидаемо (проверить завершение процедуры `recover`). Иначе расследовать несанкционированный откат или изменение таблицы. |
-| `trusted_computer_idle_sweep_failed` | `warn` | Средняя | Фоновая очистка неактивных доверенных компьютеров завершилась ошибкой и повторится не позже чем через минуту. Если повторяется, проверить доступность PostgreSQL и блокировки на `trusted_computer` / `audit_log`. |
+| `security_letters_stuck` | `error` | Critical (alert) | The courier cannot read the `security_letter` queue from PostgreSQL. It retries every 30 seconds. Restore PostgreSQL connectivity. |
+| `leaving_entrance_finish_failed` | `warn` | Medium | A deferred contact or external account removal could not be completed for one person. The batch continued processing the other records. Check PostgreSQL logs and locks. The next pass will retry automatically. |
+| `security_letter_expired` | `warn` | High (alert) | Security emails could not be delivered within 24 hours and were deleted. Without a `mail` section, the event occurs daily. Check earlier `mail_*` events or configure the `mail` section. |
+| `mail_server_unreachable` | `warn` | High (alert) | The TCP connection to SMTP or Resend could not be established or was interrupted. Check the mail server, DNS and network rules. |
+| `mail_server_timeout` | `warn` | High | The mail server timed out. The message may already have been sent. Check SMTP or Resend latency and increase `timeout_secs` in the mail configuration if necessary. |
+| `mail_deferred` | `warn` | Medium | The mail server temporarily refused delivery (`4xx` or a rate limit). Wait for the automatic retry. If the problem persists, check quotas and limits on the mail gateway. |
+| `mail_encryption_failed` | `warn` | High (alert) | TLS negotiation or certificate validation failed. Check `host`, `encryption` and `trusted_ca_file` in the `mail` section and the SMTP certificate expiration date. |
+| `mail_credentials_refused` | `warn` | High (alert) | The mail server rejected the username and password or API key. Update the credentials in `OXI_AUTH_PROVIDERS_FILE`. |
+| `mail_sender_refused` | `warn` | High (alert) | The server does not allow sending from the `sender` address. Authorize the sender on SMTP or Resend, or change the `sender` address in the configuration. |
+| `mail_sender_missing` | `warn` | High | Neither the place nor the project has a sender address. Add `sender` to the `mail` section. |
+| `mail_recipient_refused` | `warn` | Low (alert on a series of events) | The recipient address is invalid or the server rejected it. Isolated cases result from user typos. During a spike, check IP reputation and relay settings. |
+| `mail_content_refused` | `warn` | High | The mail server rejected the message content due to spam filtering or policy. Check the email templates, SPF, DKIM, DMARC and domain reputation. |
+| `mail_template_failed` | `warn` | High (alert) | The email template for this message type or language is missing or broken. Correct the template and deploy the update. |
+| `mail_data_mismatch` | `warn` | High | Message data does not match the email type. File a bug report. |
+| `mail_subject_invalid` | `warn` | High | The subject contains a line break or control character. Check the templates and service name and file a bug report. |
+| `mail_duplicate` | `warn` | Informational | The provider has already accepted a message with this idempotency key. No action is required. |
+| `invitation_mail_failed` | `warn` | High | The invitation email could not be delivered to the mail server. Check the associated `mail_*` event and reissue the invitation after restoring email service. |
 
-### 4.9. Журнал стираний (`oxi-auth-journal`)
+### 4.8. Storage (PostgreSQL, Valkey, audit log and outbox)
 
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+| Event (`name`) | Level | Urgency | On-call response |
 | --- | --- | --- | --- |
-| `erasure_journal_damaged` | `error` | Критично (алерт P1) | Объект в S3-журнале не совпадает с подписью/цепочкой или был перезаписан/удалён; новые стирания остановлены. Проверить место (`place`) и исходную версию в бакете с Object Lock `COMPLIANCE` и расследовать инцидент (раздел 3.4). |
-| `erasure_journal_weak` | `warn` | Высокая (алерт) | Журнал работает, но стартовая самопроверка обнаружила лишние права у ключа сервера (например `s3:DeleteObjectVersion` или изменение Object Lock) либо отключённый Object Lock `COMPLIANCE`. Урезать права ключа сервера по таблице в [crates/oxi-auth-journal/README.md](../crates/oxi-auth-journal/README.md) и включить Object Lock. |
-| `erasure_journal_damage_acknowledged` | `warn` | Высокая (аудит) | Оператор явно зафиксировал подтверждение повреждённого объекта в журнале стираний командой `acknowledge-journal-damage`. Сохранить запись об инциденте; повторное изменение этого объекта снова остановит журнал. |
-| `erasure_journal_unreachable` | `warn` | Высокая (алерт) | S3-журнал не отвечает. Сервис продолжает обслуживать людей (`ready_without_journal`), но новые стирания не стартуют. Восстановить доступность S3-хранилища и сети. |
-| `erasure_sending_stalled` | `warn` / `error` | Высокая (алерт) | Запечатанное стирание застряло в стадии `sending` (журнал не подтвердил запись или вернул квитанцию от другой строки; данные пользователя ещё не удалены). Проверить доступность и целостность S3-журнала; при временном сбое сервер повторит отправку сам. |
-| `erasure_step_keeps_failing` | `error` | Высокая (алерт) | Шаг стирания упал 3 раза подряд и удерживает завершение стирания. Проверить статус стирания и сбойное хранилище/шаг, починить причину отказа. |
-| `erasure_recovery_needed` | `error` | Критично (алерт P1) | Изменилась метка `erasure_base.mark` или в журнале есть строки, отсутствующие в БД; `/readyz` вернул `503`. Выполнить `oxi-auth-server recover` (раздел 3.4). |
-| `erasure_replay_stopped` | `error` | Критично (алерт P1) | Проигрывание журнала остановлено на повреждённой, недостающей или конфликтующей строке; `/readyz` остаётся `503`. Разобрать причину (`unreadable_line`, `journal_too_short` или `conflicting_lines`) и пройти шаги из раздела 3.4. |
-| `erasure_recovery_stop_cleared` | `warn` | Высокая (аудит) | Оператор явно сбросил сохранённый `ReplayStop` и перемотал курсор чтения журнала командой `clear-recovery-stop`; `/readyz` остаётся `503` до завершения `recover`. Повторно запустить `oxi-auth-server recover` и проверить результат. |
+| `postgres_unavailable` | `error` | Critical (alert P1) | `/readyz` received no response from PostgreSQL and returned `503`. Follow the PostgreSQL recovery procedure in section 3.3. |
+| `valkey_counting_failed` | `error` | Medium (alert) | Valkey failed. Counters moved to PostgreSQL for 15 minutes. The service remains available. Restore Valkey as described in section 3.2. |
+| `event_not_taken` | `error` | High (alert) | The project did not accept an event from `event_outbox`. Subsequent events wait in the queue and the retry delay increases to 5 minutes. Fix the host project's event handler and verify that the queue is draining. |
+| `audit_refusals_dropped` | `error` | High (alert) | Some refusals did not reach `audit_log` because of a database failure or refusal buffer overflow. The server reports this at most once every 10 seconds and in a shutdown summary. Restore PostgreSQL, check load and record the time window of the gap. |
+| `audit_rotation_failed` | `error` | High | Failed to prepare future monthly `audit_log` partitions. The server retries in one hour and maintains a 3-month reserve. If this recurs, find the long transaction holding a lock on `audit_log` or `audit_log_rest`, often a backup or analytics query. |
+| `audit_month_missing` | `error` | High (alert) | Records went into `audit_log_rest` because the monthly partition was never created. No data was lost. Investigate why `audit_rotate()` is not running and check the servers' system clocks (NTP). |
+| `audit_write_failed` | `error` | Critical (alert) | A user action was not written to `audit_log`. Restore PostgreSQL and document the time of the potential audit log gap. |
+| `database_connections_short` | `warn` | High | The startup check found that two server instances during deployment may exhaust PostgreSQL `max_connections`. Increase `max_connections`, accounting for `superuser_reserved_connections` and `reserved_connections`, or reduce the project's pool sizes. |
+| `database_pool_small` | `warn` | Medium | The configured database pool has fewer than 10 connections. Requests will queue under load. Increase the pool size to at least 10 in production. |
+| `refresh_key_unknown` | `warn` | High (alert) | The server received a refresh token signed by a key missing from `refresh_keys`. Verify that `refresh_keys`, including `overlap_keys`, is identical across replicas. Restore any key removed too early. |
+| `refresh_counter_behind` | `warn` | Critical (if no backup was made) | The refresh token counter is newer than the value in the `session` row. The `session` table has reverted to an earlier state. This is expected just after restoring a backup. Check that `recover` completed. Otherwise, investigate an unauthorized rollback or table modification. |
+| `trusted_computer_idle_sweep_failed` | `warn` | Medium | The background cleanup of idle trusted computers failed and will retry within one minute. If this recurs, check PostgreSQL availability and locks on `trusted_computer` and `audit_log`. |
 
-### 4.10. Телефония (звонок и запасное SMS)
+### 4.9. Erasure journal (`oxi-auth-journal`)
 
-| Событие (`name`) | Уровень | Срочность | Реакция дежурного |
+| Event (`name`) | Level | Urgency | On-call response |
 | --- | --- | --- | --- |
-| `phone_call_fallback` | `warn` | Средняя (алерт при росте доли) | Основной звонок или flash-call не прошёл либо не уложился в таймаут, код автоматически отправлен запасным SMS. Единичные срабатывания нормальны; при росте доли проверить доступность и таймаут основного голосового шлюза. |
-| `phone_delivery_failed` | `error` | Высокая (алерт) | Код на телефон не доставлен ни звонком, ни запасным SMS. Проверить оба телеком-провайдера, учётные данные, лимиты и баланс аккаунтов. |
+| `erasure_journal_damaged` | `error` | Critical (alert P1) | An S3 journal object does not match its signature or chain, or it was overwritten or deleted. New erasures have stopped. Check the location (`place`) and original version in the bucket with Object Lock `COMPLIANCE` and investigate the incident (section 3.4). |
+| `erasure_journal_weak` | `warn` | High (alert) | The journal is running, but its startup self-test found excess server key permissions (such as `s3:DeleteObjectVersion` or permission to change Object Lock) or disabled Object Lock `COMPLIANCE`. Restrict the server key as shown in the table in [crates/oxi-auth-journal/README.md](../crates/oxi-auth-journal/README.md) and enable Object Lock. |
+| `erasure_journal_damage_acknowledged` | `warn` | High (audit) | An operator explicitly acknowledged a damaged erasure journal object with `acknowledge-journal-damage`. Keep an incident record. Any further change to that object will stop the journal again. |
+| `erasure_journal_unreachable` | `warn` | High (alert) | The S3 journal is not responding. The service continues to serve users (`ready_without_journal`), but new erasures cannot start. Restore access to S3 storage and the network. |
+| `erasure_sending_stalled` | `warn` / `error` | High (alert) | A sealed erasure is stuck in `sending`. The journal did not acknowledge the write or returned a receipt for another entry. The user's data has not yet been deleted. Check S3 journal availability and integrity. The server retries automatically after a transient failure. |
+| `erasure_step_keeps_failing` | `error` | High (alert) | An erasure step failed 3 times in a row and is blocking completion. Check the erasure status and the failing store or step. Fix the cause of the failure. |
+| `erasure_recovery_needed` | `error` | Critical (alert P1) | The `erasure_base.mark` marker changed or the journal contains entries missing from the database. `/readyz` returned `503`. Run `oxi-auth-server recover` as described in section 3.4. |
+| `erasure_replay_stopped` | `error` | Critical (alert P1) | Journal replay stopped at a damaged, missing or conflicting entry. `/readyz` continues to return `503`. Identify the cause (`unreadable_line`, `journal_too_short` or `conflicting_lines`) and follow the steps in section 3.4. |
+| `erasure_recovery_stop_cleared` | `warn` | High (audit) | An operator explicitly cleared the persisted `ReplayStop` and rewound the journal cursor using `clear-recovery-stop`. `/readyz` continues to return `503` until `recover` finishes. Run `oxi-auth-server recover` again and verify the result. |
+
+### 4.10. Telephony (calls and fallback SMS)
+
+| Event (`name`) | Level | Urgency | On-call response |
+| --- | --- | --- | --- |
+| `phone_call_fallback` | `warn` | Medium (alert if the proportion increases) | The primary voice call or flash call failed or timed out. The server sent the code automatically by fallback SMS. Isolated events are normal. If the proportion increases, check the availability and timeout of the primary voice gateway. |
+| `phone_delivery_failed` | `error` | High (alert) | Neither a call nor a fallback SMS delivered the code to the phone. Check both telecom providers, credentials, limits and account balances. |

@@ -123,7 +123,7 @@ russia
 london
 correcthorsebatterystaple
 
-# Русский
+# Russian
 пароль
 парол
 мойпароль
@@ -293,7 +293,7 @@ correcthorsebatterystaple
 иванов
 петров
 
-# Русские слова латиницей
+# Russian words in Latin script
 parol
 privet
 lubov
@@ -313,7 +313,7 @@ sergey
 dmitry
 ivanov
 
-# Қазақша
+# Kazakh
 құпиясөз
 құпия
 кілтсөз
@@ -409,7 +409,7 @@ ivanov
 әмина
 мирас
 
-# Казахские слова латиницей и без казахских букв
+# Kazakh words in Latin script and without Kazakh-specific letters
 qazaqstan
 qazaq
 kazakhstan
