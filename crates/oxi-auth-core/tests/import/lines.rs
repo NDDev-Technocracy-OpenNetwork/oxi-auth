@@ -115,7 +115,24 @@ fn a_merged_and_an_erased_person_have_only_a_number() {
         ),
     ] {
         let line = json!({ "v": 1, "id": Uuid::from_u128(7), "state": state });
-        assert_eq!(read(line).unwrap().unwrap().state, expected);
+        assert_eq!(read(line.clone()).unwrap().unwrap().state, expected);
+        for field in [
+            "name",
+            "locale",
+            "created_at",
+            "contacts",
+            "password_hash",
+            "password_version",
+            "memberships",
+            "consents",
+        ] {
+            let mut extra = line.clone();
+            extra[field] = Value::Null;
+            assert_eq!(
+                read(extra).unwrap().unwrap_err(),
+                LineRefusal::ExtraField { field }
+            );
+        }
         let mut line = full();
         line["state"] = state;
         let refused = read(line).unwrap().unwrap_err();

@@ -213,6 +213,133 @@ async fn key_of_operator_is_nothing_at_the_ordinary_address() {
 }
 
 #[tokio::test]
+async fn operator_checks_the_host_and_place_on_each_local_request() {
+    use crate::support::{EnvOptions, LimitStore, OpenDoor};
+    use axum::extract::State;
+    use axum::http::Method;
+    use oxi_auth_axum::{
+        AuthPrincipal, AuthRouterState, CurrentSite, HttpAuthError, Site, Sites, TENANT_HEADER,
+        require_access,
+    };
+    use oxi_auth_core::principal::Principal;
+    use std::sync::Arc;
+
+    async fn view(
+        State(state): State<Arc<AuthRouterState>>,
+        site: CurrentSite,
+        caller: AuthPrincipal,
+    ) -> Result<Json<Value>, HttpAuthError> {
+        let place = site.known()?.place_for(caller.tenant_id())?;
+        require_access(&state, &caller, "resources:read", place).await?;
+        Ok(Json(json!({
+            "operator": matches!(caller.principal, Principal::Operator(_)),
+            "place": place,
+        })))
+    }
+
+    let env = TestEnv::start_with(EnvOptions {
+        limits: LimitStore::PostgresOnly,
+        ..EnvOptions::default()
+    })
+    .await;
+    let tenant = env.tenant("company").await;
+    let other = env.tenant("other").await;
+    let mut sites = Vec::new();
+    let mut hosts = Vec::new();
+    for index in 1..=6 {
+        let host = format!("site-{index}.example");
+        let place = env.place(tenant, tenant, "branch").await;
+        sites.push(
+            Site::new(&format!("https://{host}"))
+                .unwrap()
+                .of_place(tenant, place),
+        );
+        hosts.push((host, place));
+    }
+    let state = env.state_with(|b| b.sites(Sites::new(sites).unwrap()));
+    let app = Router::new().route("/view", get(view)).with_state(state);
+    let issued = issue(&env, Holder::Operator).await;
+    let key = format!("Bearer {}", issued.key.text.expose_secret());
+    let target = tenant.to_string();
+    let door = OpenDoor::start(&env, app.clone()).await;
+    for (host, place) in &hosts {
+        let headers = [
+            ("host", host.as_str()),
+            (TENANT_HEADER, target.as_str()),
+            (AUTHORIZATION.as_str(), key.as_str()),
+        ];
+        let (status, body) = door.send(Method::GET, "/view", &headers, None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, json!({"operator": true, "place": place}));
+        assert_eq!(
+            send_get(&app, "/view", &headers).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    let no_key = [
+        ("host", hosts[0].0.as_str()),
+        (TENANT_HEADER, target.as_str()),
+    ];
+    assert_eq!(
+        door.send(Method::GET, "/view", &no_key, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let no_tenant = [
+        ("host", hosts[0].0.as_str()),
+        (AUTHORIZATION.as_str(), key.as_str()),
+    ];
+    assert_eq!(
+        door.send(Method::GET, "/view", &no_tenant, None).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let wrong_tenant = other.to_string();
+    for (host, organization, expected) in [
+        (
+            "unlisted.example",
+            target.as_str(),
+            StatusCode::MISDIRECTED_REQUEST,
+        ),
+        (
+            hosts[0].0.as_str(),
+            wrong_tenant.as_str(),
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let headers = [
+            ("host", host),
+            (TENANT_HEADER, organization),
+            (AUTHORIZATION.as_str(), key.as_str()),
+        ];
+        let (status, _) = door.send(Method::GET, "/view", &headers, None).await;
+        assert_eq!(status, expected);
+    }
+    // Keep the socket open so the refusal must come from a fresh key check.
+    let _other_key = issue(&env, Holder::Operator).await;
+    assert!(
+        env.pg
+            .revoke_access_key(
+                Holder::Operator,
+                issued.row.id,
+                KeyActor::System,
+                &env.clock
+            )
+            .await
+            .unwrap()
+    );
+    for (host, _) in &hosts {
+        let headers = [
+            ("host", host.as_str()),
+            (TENANT_HEADER, target.as_str()),
+            (AUTHORIZATION.as_str(), key.as_str()),
+        ];
+        assert_eq!(
+            door.send(Method::GET, "/view", &headers, None).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+}
+
+#[tokio::test]
 async fn another_site_cannot_use_an_agent_key_or_mark_it_used() {
     let env = TestEnv::start().await;
     let a = env.tenant("a").await;
