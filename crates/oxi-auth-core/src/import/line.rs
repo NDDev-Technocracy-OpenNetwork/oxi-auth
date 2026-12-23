@@ -32,14 +32,19 @@ pub struct ImportLine {
     name: Option<Option<String>>,
     #[serde(default, deserialize_with = "given")]
     locale: Option<Option<String>>,
-    created_at: Option<DateTime<Utc>>,
-    contacts: Option<Vec<ContactLine>>,
+    #[serde(default, deserialize_with = "given")]
+    created_at: Option<Option<DateTime<Utc>>>,
+    #[serde(default, deserialize_with = "given")]
+    contacts: Option<Option<Vec<ContactLine>>>,
     #[serde(default, deserialize_with = "given")]
     password_hash: Option<Option<SecretString>>,
     /// Not every system counts its passwords.
-    password_version: Option<u64>,
-    memberships: Option<Vec<MembershipLine>>,
-    consents: Option<Vec<ConsentLine>>,
+    #[serde(default, deserialize_with = "given")]
+    password_version: Option<Option<u64>>,
+    #[serde(default, deserialize_with = "given")]
+    memberships: Option<Option<Vec<MembershipLine>>>,
+    #[serde(default, deserialize_with = "given")]
+    consents: Option<Option<Vec<ConsentLine>>>,
 }
 
 #[derive(Deserialize)]
@@ -179,7 +184,7 @@ impl ImportLine {
         };
         let mut left_out = Vec::new();
         let mut contacts = Vec::new();
-        for line in required(self.contacts, "contacts")? {
+        for line in required(self.contacts.flatten(), "contacts")? {
             match line.read(country)? {
                 Ok(contact) => contacts.push(contact),
                 Err(note) => left_out.push(note),
@@ -198,15 +203,15 @@ impl ImportLine {
             state,
             display_name: name.map(ImportedName),
             locale: text(required(self.locale, "locale")?, "locale")?,
-            created_at: required(self.created_at, "created_at")?,
+            created_at: required(self.created_at.flatten(), "created_at")?,
             contacts,
             password,
-            password_version: self.password_version,
-            memberships: required(self.memberships, "memberships")?
+            password_version: self.password_version.flatten(),
+            memberships: required(self.memberships.flatten(), "memberships")?
                 .into_iter()
                 .map(MembershipLine::read)
                 .collect(),
-            consents: required(self.consents, "consents")?
+            consents: required(self.consents.flatten(), "consents")?
                 .into_iter()
                 .map(ConsentLine::read)
                 .collect(),
