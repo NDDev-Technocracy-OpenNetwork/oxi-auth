@@ -281,6 +281,8 @@ The name, the contacts, and the password belong to the module. Everything else a
 
 **Prove the address first.** Once the routes in section 6 are running, send JSON from the same HTTPS origin. In Pedal, `...` stands for `/auth/riders`.
 
+Browsers supply the origin and host. For an in-process Tower test that sends `Origin: https://pedal.example`, also set `Host: pedal.example` and `Content-Type: application/json`. Include the same port in both headers if it differs from the HTTPS default. A missing or mismatched host can cause `403 cross_site_request`. Preserve the original host through the proxy.
+
 1. `POST .../v1/auth/email-otp/start` with `tenant_id`, `email`, and the purpose `address_validation`. A code goes to the address, and the answer returns `challenge_id`.
 2. `POST .../v1/auth/email-otp/verify` with `challenge_id`, `purpose` (`address_validation`), and `code`. The answer has `address_proof`, or `existing_account: true` when the address already has an owner. Then offer to sign in. When an imported account from an older system waits under an unproved address, the answer carries `older_account: true` alongside `address_proof`: offer either signing in with the older password or creating a new account.
 3. Send `POST /riders` with JSON fields `address_proof`, `name`, `password` and `height_cm` (80 to 230). A 201 returns `person_id` and `height_cm`. Sign in separately in section 7.

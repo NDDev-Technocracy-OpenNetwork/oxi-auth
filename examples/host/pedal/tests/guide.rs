@@ -487,6 +487,10 @@ fn first_owner_sign_in_includes_the_email_challenge() {
 #[test]
 fn rider_login_body_matches_the_password_route() {
     let guide = include_str!("../../../../docs/connect.md");
+    let (_, origin) = guide.split_once("`Origin: https://").unwrap();
+    let (authority, _) = origin.split_once('`').unwrap();
+    assert_eq!(authority, "pedal.example");
+    assert!(guide.contains(&format!("`Host: {authority}`")));
     let (_, login) = guide
         .split_once("POST /auth/riders/v1/auth/login")
         .expect("rider login");
