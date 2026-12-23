@@ -51,7 +51,7 @@ impl Journal {
     }
 
     fn take(&self, requests: usize) -> Vec<(String, Fields)> {
-        let mut events = std::mem::take(&mut self.0.lock().unwrap());
+        let mut events = std::mem::take(&mut *self.0.lock().unwrap());
         let mut completed = 0;
         events.retain(|(name, Fields(fields))| {
             if name != "http_request_completed" {
