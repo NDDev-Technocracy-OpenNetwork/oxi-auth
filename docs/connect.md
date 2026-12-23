@@ -199,14 +199,21 @@ print(pathlib.Path(provider["manifest_path"]).parent / "testdata" / "breached-te
 
 If the command fails, stop. Keep this path for both `pedal found` and `pedal serve` in that shell. The tiny list exercises the real `PasswordGate` but offers no protection for real users. Discard the test environment afterwards.
 
-**Production.** Never deploy the test list. Build `oxi-auth-server` with `cargo build --locked -p oxi-auth-server` in the same auth checkout. On a collection host with a private writable data directory, run the following commands from the repository root. Collection can take hours.
+**Prebuilt production filter.** Ask your deployment team for `breached.bin` and its signed manifest from the private artifact store. Use the filter for this release's [file format](../crates/oxi-auth-providers/src/breached/README.md). A sign-in-only application still needs `PasswordGate`. The file is loaded at startup and password lookups stay local.
+
+1. Verify the manifest signature with a trusted public key obtained independently. Check the source, collector revision, collection date and threshold against your deployment policy. Compare the SHA-256 of the **entire file** with the signed file digest.
+2. Run `oxi-auth-server breach-file check --file /data/breached.bin` on the delivered file. Require success and `breached_passwords.list` equal to `production`. The command also succeeds on a valid test file. The reported `breached_passwords.sha256` covers the file before the final 32 checksum bytes. It detects corruption but cannot authenticate the source.
+3. Stop on any mismatch. Mount the verified file read-only. Set `PEDAL_BREACH_FILE` to its local path for both `found` and `serve`, or `OXI_AUTH_BREACH_FILE` for the standalone server. For an embedded deployment, check `breached.info().kind` against `BreachListKind::Production` before passing the opened file to the gate. Never deploy the test list.
+
+**If you build the filter yourself**, use a separate collection host with a private writable directory. From the same auth checkout, run the commands below. Collection can take hours.
 
 ```sh
-./target/debug/oxi-auth-server breach-file collect --work-dir /data/parts --out /data/breached.bin
-./target/debug/oxi-auth-server breach-file check --file /data/breached.bin
+cargo build --locked -p oxi-auth-server
+"${CARGO_TARGET_DIR:-target}/debug/oxi-auth-server" breach-file collect --work-dir /data/parts --out /data/breached.bin
+"${CARGO_TARGET_DIR:-target}/debug/oxi-auth-server" breach-file check --file /data/breached.bin
 ```
 
-Deploy the checked production file read-only. Set `PEDAL_BREACH_FILE` to its local path for both `found` and `serve`. A lookup error must stop password enrollment.
+Sign a manifest with the full file digest and the collection details, then follow the same verification steps before deployment. A lookup error must stop password enrollment.
 
 **Create the first owner.** Generate a UUID once and save it as `PEDAL_COMPANY_ID`. Keep the same value for retries and `pedal serve`. Set these three inputs only for [`pedal found`](../examples/host/pedal/src/found.rs).
 

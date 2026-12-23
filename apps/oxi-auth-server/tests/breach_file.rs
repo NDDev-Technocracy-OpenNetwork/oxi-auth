@@ -156,6 +156,36 @@ fn the_first_owner_password_is_checked_like_any_other() {
 }
 
 #[test]
+fn the_production_guide_checks_the_list_kind_and_the_embedded_checksum() {
+    let guide = include_str!("../../../docs/connect.md");
+    let section = guide
+        .split_once("**Prebuilt production filter.**")
+        .expect("the guide covers managed deployments")
+        .1
+        .split_once("**Create the first owner.**")
+        .unwrap()
+        .0;
+    let args = ["breach-file", "check", "--file"];
+    assert!(section.contains(&args.join(" ")));
+    assert!(section.contains("breached_passwords.list"));
+    assert!(section.contains("breached_passwords.sha256"));
+    let checked = Command::new(env!("CARGO_BIN_EXE_oxi-auth-server"))
+        .env_clear()
+        .args(args)
+        .arg(TEST_FILE)
+        .output()
+        .unwrap();
+    // A valid test file passes the integrity check but must fail production admission.
+    assert!(checked.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let info = &report["breached_passwords"];
+    let bytes = fs::read(TEST_FILE).unwrap();
+    assert_eq!(info["list"], "test");
+    assert_eq!(info["file_bytes"], bytes.len());
+    assert_eq!(info["sha256"], hex::encode(&bytes[bytes.len() - 32..]));
+}
+
+#[test]
 fn the_file_command_needs_no_server_settings() {
     let out = std::env::temp_dir().join(format!("list-{}.bin", Uuid::now_v7().simple()));
     let words = TempFile::new("copper lantern quiet river\n".as_bytes());
