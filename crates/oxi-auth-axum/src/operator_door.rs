@@ -378,6 +378,14 @@ fn temp_socket_path(folder: &Path, socket: &Path) -> Option<PathBuf> {
 fn bind_with_mode(folder: &Path, socket: &Path) -> Result<(StdUnixListener, (u64, u64)), String> {
     verify_folder_permissions(folder)?;
 
+    // A hard link can publish a pathname too long for a client to connect to.
+    if socket.as_os_str().as_bytes().len() > MAX_SUN_PATH_BYTES {
+        return Err(format!(
+            "{}: socket path exceeds {MAX_SUN_PATH_BYTES}-byte Unix sun_path limit",
+            socket.display()
+        ));
+    }
+
     if let Some(tmp) = temp_socket_path(folder, socket) {
         let listener =
             StdUnixListener::bind(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
@@ -443,12 +451,6 @@ fn bind_with_mode(folder: &Path, socket: &Path) -> Result<(StdUnixListener, (u64
         return Ok((listener, identity));
     }
 
-    if socket.as_os_str().as_bytes().len() > MAX_SUN_PATH_BYTES {
-        return Err(format!(
-            "{}: socket path exceeds {MAX_SUN_PATH_BYTES}-byte Unix sun_path limit",
-            socket.display()
-        ));
-    }
     if std::fs::symlink_metadata(socket).is_ok() {
         return Err(format!(
             "another copy already serves {}; give each its own name",
@@ -619,6 +621,16 @@ mod tests {
             seen.load(Ordering::Relaxed) > 0,
             "observer must have observed the published socket"
         );
+    }
+
+    #[test]
+    fn a_short_temporary_name_does_not_allow_an_unreachable_socket() {
+        let dir = TempFolder::new(0o750);
+        let socket = dir.0.join("a".repeat(MAX_SUN_PATH_BYTES + 1));
+        assert!(temp_socket_path(&dir.0, &socket).is_some());
+        let error = bind_with_mode(&dir.0, &socket).unwrap_err();
+        assert!(error.contains("sun_path"));
+        assert_eq!(std::fs::read_dir(&dir.0).unwrap().count(), 0);
     }
 
     #[test]
