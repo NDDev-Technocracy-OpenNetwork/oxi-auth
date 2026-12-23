@@ -567,7 +567,7 @@ Embed the router with the `AuthSetup` + `AuthBuilder` + `build_auth_routes` cont
 
 Two named `SignInRules` presets cover common deployments:
 - `SignInRules::general` (the default): email code and password as primary sign-in methods, with optional Passkey (`passkey_is_required_once_added = false`) and external providers.
-- `SignInRules::staff_admin`: mandatory two-step sign-in with password plus email code on every sign-in (`remember_days = None`), blocking bare password-only and bare email-code-only logins while keeping Passkey and TOTP available as optional stronger upgrades.
+- `SignInRules::staff_admin` disables remembered-device sign-in. Staff with a password and verified email but no stronger factor must use both on every sign-in. After TOTP enrollment, a password requires TOTP or a recovery code. An enabled passkey can complete sign-in on its own. An email code cannot replace an enrolled strong factor.
 
 [`pedal/src/auth.rs`](../examples/host/pedal/src/auth.rs):
 

@@ -509,6 +509,14 @@ fn staff_admin_preset_requires_password_plus_email_code_even_without_membership_
         ..READER
     };
     assert_eq!(
+        decide_with(
+            with_totp,
+            &Proofs::of(Proof::Password).and(Proof::EmailCode),
+            remembered
+        ),
+        Decision::Prove(vec![Proof::Totp, Proof::RecoveryCode])
+    );
+    assert_eq!(
         decide_with(with_totp, &Proofs::of(Proof::Password), None),
         Decision::Prove(vec![Proof::Totp, Proof::RecoveryCode])
     );
