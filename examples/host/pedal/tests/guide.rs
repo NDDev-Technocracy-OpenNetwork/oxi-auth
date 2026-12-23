@@ -336,15 +336,173 @@ fn check_inline_symbols(guide: &str) -> Result<(), String> {
 #[test]
 fn first_run_inputs_are_documented() {
     let guide = include_str!("../../../../docs/connect.md");
-    let setup = include_str!("../src/found.rs");
-    for entry in setup.split("env(\"").skip(1) {
-        let (key, _) = entry.split_once('"').unwrap();
-        assert!(
-            guide.contains(&format!("`{key}`")),
-            "missing {key} in the guide"
-        );
+    for setup in [
+        include_str!("../src/found.rs"),
+        include_str!("../src/main.rs"),
+    ] {
+        for entry in setup.split("env(\"").skip(1) {
+            let (key, _) = entry.split_once('"').unwrap();
+            assert!(
+                guide.contains(&format!("`{key}`")),
+                "missing {key} in the guide"
+            );
+        }
     }
     assert!(guide.contains("`PEDAL_COMPANY_ID`"));
+}
+
+#[test]
+fn setup_quotes_the_host_dependencies_and_router_inputs() {
+    let guide = include_str!("../../../../docs/connect.md");
+    let quotes = quotes(guide);
+    let quoted = |file: &str, prefix: &str| {
+        quotes
+            .iter()
+            .filter(|quote| quote.file == file)
+            .flat_map(|quote| quote.pieces.iter().flatten())
+            .any(|line| line.starts_with(prefix))
+    };
+    let dependencies = include_str!("../Cargo.toml")
+        .split_once("[dependencies]")
+        .unwrap()
+        .1
+        .split_once("[dev-dependencies]")
+        .unwrap()
+        .0;
+    for line in dependencies.lines() {
+        if let Some((name, _)) = line.split_once(".workspace") {
+            if name.starts_with("oxi-auth-") {
+                let command = format!("cargo add {name} --git ");
+                assert!(guide.contains(&command), "{name}");
+            } else {
+                assert!(quoted("Cargo.toml", &format!("{name} = ")), "{name}");
+            }
+        }
+    }
+    for prefix in [
+        "let breached = BreachedPasswordFile::open(",
+        "Ok(PasswordGate::new(",
+        "let passwords = passwords()?",
+        "let letters = mail::sender(",
+        "pseudonym_salt: SecretString::new(",
+        "auth::sign_in(",
+    ] {
+        assert!(quoted("pedal/src/main.rs", prefix), "{prefix}");
+    }
+}
+
+#[tokio::test]
+async fn local_filter_is_test_only_and_rejects_listed_passwords() {
+    use oxi_auth_core::AuthError;
+    use oxi_auth_core::password::{PasswordEnrollmentContext, PasswordGate};
+    use oxi_auth_core::ports::{BreachListKind, DynBreachChecker};
+    use oxi_auth_core::secret::SecretString;
+    use oxi_auth_core::weak_password::WeakPasswordList;
+    use oxi_auth_providers::BreachedPasswordFile;
+    use std::sync::Arc;
+
+    let guide = include_str!("../../../../docs/connect.md");
+    let fixture = "crates/oxi-auth-providers/testdata/breached-test.bin";
+    assert!(guide.contains(fixture), "missing local test filter");
+    assert!(guide.contains("export PEDAL_BREACH_FILE"));
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .join(fixture);
+    let breached = BreachedPasswordFile::open(&path).unwrap();
+    let gate = PasswordGate::new(
+        Arc::from(DynBreachChecker::new_box(breached)),
+        WeakPasswordList::builtin(),
+    );
+    assert_eq!(gate.breach_list_kind(), BreachListKind::Test);
+    let context = PasswordEnrollmentContext {
+        mfa_enforced: false,
+        contextual_terms: Vec::new(),
+    };
+    let samples = fs::read_to_string(path.with_extension("txt")).unwrap();
+    assert!(!samples.is_empty());
+    for listed in samples.lines() {
+        assert!(matches!(
+            gate.admit(&SecretString::new(listed), &context).await,
+            Err(AuthError::PasswordBreached)
+        ));
+    }
+}
+
+#[test]
+fn key_file_template_opens_after_replacing_only_placeholders() {
+    let guide = include_str!("../../../../docs/connect.md");
+    let (template, _) = guide
+        .split_once("## 6. Mount")
+        .unwrap()
+        .1
+        .split_once("```json\n")
+        .expect("KeyFile JSON template")
+        .1
+        .split_once("\n```")
+        .unwrap();
+    let mut file: serde_json::Value = serde_json::from_str(template).unwrap();
+    for (index, (section, field)) in [
+        ("access_jwt", "active_seed_hex"),
+        ("id_jwt", "active_seed_hex"),
+        ("sealing_keys", "active_key_hex"),
+        ("refresh_keys", "active_key_hex"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(file[section][field] == format!("<{section}>"), "{section}");
+        file[section][field] = format!("{:02x}", index + 1).repeat(32).into();
+    }
+    let path = std::env::temp_dir().join(format!("pedal-keys-{}.json", uuid::Uuid::now_v7()));
+    fs::write(&path, file.to_string()).unwrap();
+    let opened = oxi_auth_providers::KeyFile::open(&path);
+    fs::remove_file(path).unwrap();
+    opened.unwrap();
+}
+
+#[test]
+fn first_owner_sign_in_includes_the_email_challenge() {
+    let guide = include_str!("../../../../docs/connect.md");
+    let mut rest = guide;
+    for step in [
+        "pedal roles",
+        "pedal migrate",
+        "pedal found",
+        "pedal serve",
+        "POST /auth/staff/v1/auth/login",
+        "mfa_challenge_id",
+        "POST /auth/staff/v1/auth/mfa/email/start",
+        "email_challenge_id",
+        "POST /auth/staff/v1/auth/mfa/complete",
+        "email_code",
+        "GET /auth/staff/v1/auth/me",
+    ] {
+        rest = rest
+            .split_once(step)
+            .unwrap_or_else(|| panic!("missing {step}"))
+            .1;
+    }
+}
+
+#[test]
+fn rider_login_body_matches_the_password_route() {
+    let guide = include_str!("../../../../docs/connect.md");
+    let (_, login) = guide
+        .split_once("POST /auth/riders/v1/auth/login")
+        .expect("rider login");
+    let (body, after) = login
+        .split_once("```json\n")
+        .unwrap()
+        .1
+        .split_once("\n```")
+        .unwrap();
+    let company = uuid::Uuid::now_v7();
+    let body = body.replace("<company UUID>", &company.to_string());
+    let request: oxi_auth_core::dto::LoginRequest = serde_json::from_str(&body).unwrap();
+    assert_eq!(request.tenant_id, company);
+    assert!(request.identifier == "<rider email>" && request.password == "<password>");
+    assert!(after.contains("GET /riders/me"));
+    assert!(after.contains("Authorization: Bearer <access_token>"));
 }
 
 #[test]
