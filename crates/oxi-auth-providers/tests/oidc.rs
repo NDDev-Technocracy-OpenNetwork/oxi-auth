@@ -46,6 +46,18 @@ async fn sign_in(
         .await
 }
 
+#[tokio::test]
+async fn direct_client_validates_provider_before_sending_the_code() {
+    let idp = FakeIdp::start(|_| None).await;
+    let client = PooledOAuthIdpClient::new().unwrap();
+    let mut provider = idp.config();
+    provider.validate().unwrap();
+    provider.userinfo_endpoint = Some("http://idp.example/user".parse().unwrap());
+    let result = sign_in(&client, &provider, "test-code", Utc::now()).await;
+    assert!(matches!(result, Err(AuthError::InvalidConfig(_))));
+    assert!(idp.requests_to("/token").await.is_empty());
+}
+
 /// Fixed reason of a refusal. Every other error fails the test.
 fn refusal(result: Result<VerifiedExternalIdentity, AuthError>) -> &'static str {
     match result {
