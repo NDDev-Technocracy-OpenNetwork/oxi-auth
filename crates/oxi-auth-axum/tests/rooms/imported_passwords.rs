@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::http::header::{COOKIE, SET_COOKIE};
 use axum::http::{HeaderMap, StatusCode};
-use oxi_auth_axum::DEVICE_COOKIE;
+use oxi_auth_axum::{AuthRouterState, DEVICE_COOKIE, build_router};
 use oxi_auth_core::clock::Clock;
 use oxi_auth_core::contact::Email;
 use oxi_auth_core::import::{
@@ -56,10 +56,10 @@ const LEAKED: (&str, &str) = (
 static HASHER: OnceCell<TokioPasswordHasher> = OnceCell::const_new();
 
 /// The server of a project that has moved: imported passwords are on.
-async fn moved_with(
+async fn moved_state_with(
     env: &TestEnv,
     tune: impl FnOnce(TestAuthBuilder) -> TestAuthBuilder,
-) -> Router {
+) -> Arc<AuthRouterState> {
     let hasher = HASHER
         .get_or_init(|| async {
             TokioPasswordHasher::new(Argon2Policy::owasp_default(), 4, DEFAULT_MAX_WAIT)
@@ -69,7 +69,14 @@ async fn moved_with(
                 .unwrap()
         })
         .await;
-    env.app_with(|b| tune(b.password_hasher(hasher.clone())))
+    env.state_with(|b| tune(b.password_hasher(hasher.clone())))
+}
+
+async fn moved_with(
+    env: &TestEnv,
+    tune: impl FnOnce(TestAuthBuilder) -> TestAuthBuilder,
+) -> Router {
+    build_router(moved_state_with(env, tune).await)
 }
 
 async fn moved(env: &TestEnv) -> Router {
@@ -764,7 +771,7 @@ async fn staff_admin_address_resend_limit_preserves_the_code_and_leaves_mfa_avai
 
 #[tokio::test]
 async fn staff_admin_can_sign_in_twice_on_each_of_six_sites_after_address_proof() {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::net::{IpAddr, Ipv4Addr};
 
     use oxi_auth_axum::{Site, Sites};
@@ -786,11 +793,27 @@ async fn staff_admin_can_sign_in_twice_on_each_of_six_sites_after_address_proof(
         sites.push(site.of_place(tenant, place));
         hosts.push((host, place, None::<String>));
     }
-    let app = moved_with(&env, |b| {
+    let state = moved_state_with(&env, |b| {
         b.sites(Sites::new(sites).unwrap())
             .sign_in_rules(SignInRules::staff_admin())
     })
     .await;
+    let background = state.background();
+    let app = build_router(state);
+    // Inspect the whole mailbox before selecting the code. A misaddressed copy must fail.
+    let deliveries = async || {
+        let requests = env.ext_server.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/emails")
+            .map(|request| {
+                let letter = request.body_json::<Value>().unwrap();
+                assert!(letter["to"] == json!([ALICE]));
+                assert!(letter["cc"].is_null() && letter["bcc"].is_null());
+                letter
+            })
+            .collect::<Vec<_>>()
+    };
     let now = env.clock.now();
     let waiting = waiting_person(tenant, ALICE, now);
     let person_id = waiting.id;
@@ -806,7 +829,7 @@ async fn staff_admin_can_sign_in_twice_on_each_of_six_sites_after_address_proof(
     let (status, _, proof) = post("/v1/auth/login", &first, password.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(proof["error"] == "address_proof_required");
-    let letters = letters_to(&env, ALICE).await;
+    let letters = deliveries().await;
     assert_eq!(letters.len(), 1);
     let proof_id = proof["challenge_id"].as_str().unwrap();
     let (status, _, verified) = post(
@@ -825,6 +848,7 @@ async fn staff_admin_can_sign_in_twice_on_each_of_six_sites_after_address_proof(
 
     let mut challenges = HashSet::new();
     let mut emails = HashSet::from([proof_id.to_owned()]);
+    let mut sessions = HashMap::new();
     for _ in 0..2 {
         for (host, place, device) in &mut hosts {
             let mut headers = vec![("host", host.as_str())];
@@ -847,7 +871,7 @@ async fn staff_admin_can_sign_in_twice_on_each_of_six_sites_after_address_proof(
             assert_eq!(status, StatusCode::OK);
             let email_id = started["email_challenge_id"].as_str().unwrap();
             assert!(emails.insert(email_id.to_owned()));
-            let letters = letters_to(&env, ALICE).await;
+            let letters = deliveries().await;
             assert_eq!(letters.len(), emails.len());
 
             let (status, response, signed) = post(
@@ -875,10 +899,44 @@ async fn staff_admin_can_sign_in_twice_on_each_of_six_sites_after_address_proof(
             assert!(me["tenant_id"] == json!(tenant));
             assert!(me["person"]["place_id"] == json!(*place));
             assert!(me["session_id"] == signed["session_id"]);
+            let sid = signed["session_id"]
+                .as_str()
+                .unwrap()
+                .parse::<Uuid>()
+                .unwrap();
+            assert!(
+                sessions
+                    .insert(sid, (*place, format!("https://{host}")))
+                    .is_none()
+            );
             *device = Some(pair);
         }
     }
-    assert_eq!(letters_to(&env, ALICE).await.len(), 13);
+
+    background.finish().await;
+    assert_eq!(background.dropped(), 0);
+    assert_eq!(deliveries().await.len(), 13);
+    // This isolated database must also contain no pending security letters or extra
+    // session rows, including revoked sessions omitted from sessions_of.
+    for (query, expected) in [
+        ("SELECT id FROM security_letter", 0),
+        ("SELECT id FROM session", 12),
+    ] {
+        let rows = env.execute_as_identity(sqlx::query(query)).await.unwrap();
+        assert_eq!(rows.rows_affected(), expected);
+    }
+    assert_eq!(sessions.len(), 12);
+    let active = env
+        .pg
+        .sessions_of(person_id, env.clock.now())
+        .await
+        .unwrap();
+    assert_eq!(active.len(), 12);
+    for session in active {
+        assert_eq!(session.tenant_id, tenant);
+        assert!(sessions.remove(&session.id) == Some((session.place_id, session.origin)));
+    }
+    assert!(sessions.is_empty());
 }
 
 #[tokio::test]
