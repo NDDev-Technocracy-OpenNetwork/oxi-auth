@@ -1,5 +1,8 @@
 //! Lookup keys of emails and phones: pinned examples, random input, storage and redaction.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 use oxi_auth_core::contact::{
     Contact, ContactError, ContactKind, ContactView, DefaultCountry, Email,
     MAX_CONTACT_INPUT_BYTES, Phone,
@@ -160,10 +163,42 @@ fn plus_seven_numbers_are_never_damaged() {
 
 #[test]
 fn normalizing_twice_changes_nothing_on_random_strings() {
-    const EMAIL: &[&str] = &[
-        "a", "Z", "ivan", "0", "7", ".", "+", "-", "_", "'", "\"", " ", "@", "п", "Ж", "ß", "ς",
-        "Σ", "İ", "ı", "é", "e\u{301}", "\u{ad}", "\u{200b}", "\u{200d}", "。", "Ａ", "xn--", "李",
-        "\u{645}", "ǆ", "K", "ﬁ", "🙂", "\n",
+    let email_parts: &[&str] = &[
+        "a",
+        "Z",
+        "ivan",
+        "0",
+        "7",
+        ".",
+        "+",
+        "-",
+        "_",
+        "'",
+        "\"",
+        " ",
+        "@",
+        crate::test_text::get("local_part_letter"),
+        crate::test_text::get("domain_letter"),
+        "ß",
+        "ς",
+        "Σ",
+        "İ",
+        "ı",
+        "é",
+        "e\u{301}",
+        "\u{ad}",
+        "\u{200b}",
+        "\u{200d}",
+        "。",
+        "Ａ",
+        "xn--",
+        "李",
+        "\u{645}",
+        "ǆ",
+        "K",
+        "ﬁ",
+        "🙂",
+        "\n",
     ];
     const PHONE: &[&str] = &[
         "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "7", "8", "+", "00", "810", " ", "-",
@@ -178,10 +213,10 @@ fn normalizing_twice_changes_nothing_on_random_strings() {
     };
     let (mut emails, mut phones) = (0, 0);
     for _ in 0..40_000 {
-        let name = pick(&EMAIL[..10], 4);
+        let name = pick(&email_parts[..10], 4);
         for address in [
-            format!("{name}@{}.{}", pick(EMAIL, 4), pick(EMAIL, 2)),
-            format!("{}@example.org", pick(EMAIL, 4)),
+            format!("{name}@{}.{}", pick(email_parts, 4), pick(email_parts, 2)),
+            format!("{}@example.org", pick(email_parts, 4)),
         ] {
             if let Ok(email) = Email::parse(&address) {
                 emails += 1;
@@ -234,7 +269,16 @@ fn default_country_must_exist() {
     for code in ["KZ", "RU", "kz", "US"] {
         assert!(code.parse::<DefaultCountry>().is_ok(), "{code}");
     }
-    for code in ["", "K", "KAZ", "ZZ", "XX", "001", "+7", "КЗ"] {
+    for code in [
+        "",
+        "K",
+        "KAZ",
+        "ZZ",
+        "XX",
+        "001",
+        "+7",
+        crate::test_text::get("country_code"),
+    ] {
         assert_eq!(
             code.parse::<DefaultCountry>(),
             Err(ContactError::UnknownCountry),
@@ -279,7 +323,7 @@ fn stored_contacts_load_whatever_the_library_thinks() {
         (ContactKind::Email, "@example.org"),
         (ContactKind::Email, "ivan@"),
         (ContactKind::Email, "a@b@c.test"),
-        (ContactKind::Email, "ivan@почта.рф.example"),
+        (ContactKind::Email, crate::test_text::get("unicode_email")),
         (ContactKind::Email, "ivan@example.org\n"),
         (ContactKind::Email, "+12025550100"),
     ] {
@@ -300,11 +344,11 @@ fn same_key_is_the_same_contact() {
         Phone::parse("+77710009998", kz)
     );
     assert_eq!(
-        Email::parse("Ivan@ПОЧТА.рф.example"),
+        Email::parse(crate::test_text::get("unicode_email_variant")),
         Email::parse("ivan@xn--80a1acny.xn--p1ai.example")
     );
     assert_ne!(
-        Email::parse("ivan@сора.test"),
+        Email::parse(crate::test_text::get("unicode_local_part")),
         Email::parse("ivan@copa.test")
     );
 }
@@ -332,13 +376,15 @@ fn json_shows_the_contact_without_its_key() {
     let phone: Contact = Phone::parse("8 (771) 000-99-98", country("KZ"))
         .unwrap()
         .into();
-    let email: Contact = Email::parse("Ivan@Почта.рф.example").unwrap().into();
+    let email: Contact = Email::parse(crate::test_text::get("unicode_domain"))
+        .unwrap()
+        .into();
     let json = serde_json::to_value([ContactView::from(&phone), ContactView::from(&email)]);
     assert_eq!(
         json.unwrap(),
         serde_json::json!([
             {"kind": "phone", "entered": "8 (771) 000-99-98", "display": "+7 771 000 9998"},
-            {"kind": "email", "entered": "Ivan@Почта.рф.example", "display": "ivan@xn--80a1acny.xn--p1ai.example"},
+            {"kind": "email", "entered": crate::test_text::get("unicode_domain"), "display": "ivan@xn--80a1acny.xn--p1ai.example"},
         ])
     );
     for kind in [ContactKind::Email, ContactKind::Phone] {

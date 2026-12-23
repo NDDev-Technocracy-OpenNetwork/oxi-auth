@@ -301,7 +301,7 @@ async fn agents_and_names_are_checked_before_they_are_written() {
             "{added:?}"
         );
     }
-    let longest = "я".repeat(100);
+    let longest = crate::test_text::get("wide_character").repeat(100);
     store
         .add_agent(tenant, agent(&longest), Asker::System)
         .await

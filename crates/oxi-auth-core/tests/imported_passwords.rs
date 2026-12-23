@@ -1,13 +1,16 @@
 //! Hashes of older projects. All of them were made by the libraries the projects use (pwdlib,
 //! argon2-cffi) from invented passwords.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 use oxi_auth_core::SecretString;
 use oxi_auth_core::imported_password::{COSTLIEST_IMPORTED, IMPORTED_PREFIX, mark_imported_hash};
 use oxi_auth_core::password::{Argon2Policy, PasswordCheck, PasswordHasher};
 use unicode_normalization::UnicodeNormalization;
 
 const PLAIN: &str = "synthetic-old-pass";
-const CYRILLIC: &str = "Ёжик и йод";
+const CYRILLIC: &str = include_str!("../../../tests/i18n/imported_phrase.txt");
 
 const ARGON_64M: &str = "$argon2id$v=19$m=65536,t=3,p=4$hzpeG1ewfhotWhnfvkohJg$Mo200aFVMaeY0hOLNLOAT70nC9j6fIPLVFgNE/m7lh8";
 const ARGON_64M_NFD: &str = "$argon2id$v=19$m=65536,t=3,p=4$5e95DupCuBWutVqyotdmgg$ZBo/hVKCJTWcXDci9lMZuAWWD/kwdpq/Xv4V7EWn7C0";
@@ -104,7 +107,7 @@ fn hashes_above_the_limits_and_texts_that_are_no_hashes_are_not_passwords() {
         "*".to_owned(),
         String::new(),
         PLAIN.to_owned(),
-        "пароль".repeat(10),
+        crate::test_text::get("long_input").repeat(10),
         "$".repeat(100_000),
         "pbkdf2_sha256$600000$salt$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
     ];

@@ -256,7 +256,7 @@ async fn same_answer_for_known_and_unknown_even_when_finder_is_slow() {
 
     // Wait for Alice's letter and drain background jobs.
     let letter = letter_to(&env, ALICE).await;
-    assert_eq!(letter["subject"], "Operator: код для входа");
+    assert_eq!(letter["subject"], crate::test_text::get("sign_in_subject"));
     bg.finish().await;
 
     let seen = finder.seen();

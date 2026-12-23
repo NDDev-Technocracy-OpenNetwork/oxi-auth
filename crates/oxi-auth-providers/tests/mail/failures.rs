@@ -131,7 +131,10 @@ async fn a_letter_cut_in_the_middle_closes_its_connection() {
         ..server.settings()
     };
     let mut mail = code_mail("ru");
-    mail.data = mail.data.text("person_name", "Айгүл ".repeat(4_000));
+    mail.data = mail.data.text(
+        "person_name",
+        crate::test_text::get("large_mail_chunk").repeat(4_000),
+    );
     assert_eq!(
         sender(settings).send(&mail).await,
         Err(MailError::later(MailDelay::Timeout))

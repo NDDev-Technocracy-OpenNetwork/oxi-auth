@@ -367,14 +367,14 @@ mod tests {
             "servers": [server],
             "sender": {
                 "server": "main",
-                "name": "Кітапхана",
+                "name": crate::test_text::get("project"),
                 "address": "no-reply@one.example",
-                "reply_to": { "name": "Помощь", "address": "help@one.example" }
+                "reply_to": { "name": crate::test_text::get("reply_name"), "address": "help@one.example" }
             },
             "places": [{
                 "place_id": Uuid::from_u128(1),
                 "language": "ru",
-                "sender": { "server": "main", "name": "Театр", "address": "hello@two.example" }
+                "sender": { "server": "main", "name": crate::test_text::get("venue"), "address": "hello@two.example" }
             }]
         })
     }

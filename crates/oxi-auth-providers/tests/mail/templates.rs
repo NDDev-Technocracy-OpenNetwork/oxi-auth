@@ -24,7 +24,7 @@ fn sign_in(html: &str) -> MailTemplate {
         place: None,
         kind: MailKind::SIGN_IN_CODE,
         language: language("ru"),
-        subject: "Код".to_owned(),
+        subject: crate::test_text::get("template_subject").to_owned(),
         text: "{{ code }}".to_owned(),
         html: html.to_owned(),
     }
@@ -73,8 +73,11 @@ fn a_letter_about_security_says_what_happened_and_changes_nothing() {
     .unwrap();
     let site = "https://acme.example";
     let mut said = BTreeSet::new();
-    for (locale, unknown) in [("kk", "белгісіз"), ("ru", "неизвестное"), ("en", "unknown")]
-    {
+    for (locale, unknown) in [
+        ("kk", crate::test_text::get("unknown_ru")),
+        ("ru", crate::test_text::get("unknown_kk")),
+        ("en", "unknown"),
+    ] {
         for &event in SecurityEvent::ALL {
             let detail = match event {
                 SecurityEvent::AddressAdded
@@ -143,20 +146,24 @@ fn a_letter_can_be_seen_without_sending_it() {
         endpoint: "https://mail.example".to_owned(),
         api_key: "key".into(),
     }));
-    config
-        .places
-        .insert(place, settings("Театр", "hello@two.example", "main"));
+    config.places.insert(
+        place,
+        settings(crate::test_text::get("venue"), "hello@two.example", "main"),
+    );
     let sender = ProjectMailSender::new(config).unwrap();
     let mut mail = code_mail("ru");
-    assert_eq!(sender.preview(&mail).unwrap().from.name, "Кітапхана");
+    assert_eq!(
+        sender.preview(&mail).unwrap().from.name,
+        crate::test_text::get("project")
+    );
     mail.place = mail.place.child(place);
     let seen = sender.preview(&mail).unwrap();
     assert_eq!(
         seen.from,
-        settings("Театр", "hello@two.example", "main").from
+        settings(crate::test_text::get("venue"), "hello@two.example", "main").from
     );
     assert_eq!(seen.language, language("ru"));
-    assert!(seen.subject.contains("Театр") && seen.text.contains(CODE));
+    assert!(seen.subject.contains(crate::test_text::get("venue")) && seen.text.contains(CODE));
     assert!(seen.html.contains(CODE) && !format!("{seen:?}").contains(CODE));
     mail.data = MailData::new();
     assert!(sender.preview(&mail).is_err());
@@ -186,7 +193,7 @@ fn mistakes_are_named_with_their_template() {
         ),
         ("{{ code.length }}", "unknown variable `code.length`"),
         ("{{ code }} {% if minutes %}", "syntax error"),
-        ("<p>Код</p>", "`code` is missing"),
+        (crate::test_text::get("html_example"), "`code` is missing"),
         ("  \n", "is empty"),
         ("{{ code|safe }}", "unknown filter"),
         ("{{ code|upper }}", "unknown filter"),
@@ -238,14 +245,14 @@ fn unknown_kinds_languages_and_repeats_are_refused() {
 #[test]
 fn a_code_in_the_subject_needs_permission() {
     let mut template = sign_in("{{ code }}");
-    for subject in ["{{ code }}", "{% set c = code %}Код {{ c }}"] {
+    for subject in ["{{ code }}", crate::test_text::get("template_assignment")] {
         template.subject = subject.to_owned();
         assert!(problem(&template).contains("(subject): `code` in the subject"));
         let mut allowing = rules();
         allowing.secret_in_subject = true;
         allowing.check(&template).unwrap();
     }
-    template.subject = "Код\nдля входа".to_owned();
+    template.subject = crate::test_text::get("invalid_subject").to_owned();
     assert!(problem(&template).contains("(subject): must be a single line"));
 }
 

@@ -409,7 +409,7 @@ fn trusted_origin_that_no_browser_sends_is_a_configuration_error() {
         "https://app.a.example:443",
         "https://App.a.example",
         "https://app.a.example/page",
-        "https://қазына.example",
+        crate::test_text::get("non_ascii_origin"),
         "https://*.a.example",
         "null",
         "file:///",
@@ -578,7 +578,15 @@ fn session_cookie_refuses_a_wrong_name_lifetime_or_value() {
         assert!(SessionCookie::new("__Host-a", seconds).is_err());
     }
     let cookie = SessionCookie::new("__Host-a", 60).unwrap();
-    for value in ["a;b", "a b", "a\r\nb", "a\"b", "a,b", "a\\b", "аб"] {
+    for value in [
+        "a;b",
+        "a b",
+        "a\r\nb",
+        "a\"b",
+        "a,b",
+        "a\\b",
+        crate::test_text::get("cookie_value"),
+    ] {
         assert!(cookie.issue(&SecretString::from(value)).is_err(), "{value}");
     }
 }
@@ -598,7 +606,7 @@ fn session_cookie_is_found_next_to_any_other_cookie() {
     let found = Some("tok".to_owned());
     assert_eq!(read(&["__Host-a=tok"]), found);
     assert_eq!(read(&["theme=dark; __Host-a=tok; x=1"]), found);
-    assert_eq!(read(&["city=Алматы; __Host-a=tok"]), found);
+    assert_eq!(read(&[crate::test_text::get("neighbor_cookie")]), found);
     assert_eq!(read(&["broken; =; __Host-a=tok"]), found);
     // HTTP/2 sends cookies apart.
     assert_eq!(read(&["theme=dark", "__Host-a=tok"]), found);

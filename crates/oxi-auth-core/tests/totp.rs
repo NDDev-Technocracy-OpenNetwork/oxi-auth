@@ -1,5 +1,8 @@
 //! TOTP codes, step window, single use, and the provisioning URI.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 use chrono::{DateTime, Utc};
 use oxi_auth_core::error::AuthError;
 use oxi_auth_core::totp::{TotpAlgorithm, TotpConfig, TotpEngine, TotpSecret};
@@ -242,7 +245,10 @@ fn only_plain_digits_are_a_code() {
 fn provisioning_uri_reads_back_without_loss() {
     let secret = secret(RFC_SHA256_KEY);
     for (issuer, account) in [
-        ("Картонная комета", "Анна Петрова"),
+        (
+            crate::test_text::get("totp_issuer"),
+            crate::test_text::get("totp_account"),
+        ),
         ("Books + Coffee & 100%", "anna+books@example.org"),
         ("a/b?c#d", "50%3A50"),
     ] {
@@ -288,10 +294,15 @@ fn colon_is_refused_in_the_issuer_and_shown_as_a_dash_in_the_account() {
     ));
 
     let engine = TotpEngine::new(TotpConfig::new("Acme", TotpAlgorithm::Sha1).unwrap());
-    let (_, uri) = engine.generate_enrollment("школа:анна:1").unwrap();
+    let (_, uri) = engine
+        .generate_enrollment(crate::test_text::get("totp_account_input"))
+        .unwrap();
     let read = Totp::from_url(uri.expose_secret()).unwrap();
     assert_eq!(read.issuer(), Some("Acme"));
-    assert_eq!(read.account_name(), "школа-анна-1");
+    assert_eq!(
+        read.account_name(),
+        crate::test_text::get("totp_account_output")
+    );
 }
 
 #[test]

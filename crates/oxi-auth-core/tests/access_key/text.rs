@@ -112,7 +112,7 @@ fn other_texts_are_not_keys() {
         ("oxi_agent_", KeyTextError::Malformed),
         ("oxi_agent_0123456789abcdef_", KeyTextError::Malformed),
         ("oxi_agent_0123456789ABCDEF_x", KeyTextError::Malformed),
-        ("oxi_agent_ключключ_ключ", KeyTextError::Malformed),
+        (crate::test_text::get("key_text"), KeyTextError::Malformed),
     ] {
         assert_eq!(why(text), reason, "{text}");
     }

@@ -1,5 +1,8 @@
 //! New passwords against the real gate: own short list plus a file of breached passwords.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,17 +90,38 @@ async fn simple_reason(gate: &PasswordGate, password: &str) -> Option<SimplePass
 async fn guessable_passwords_are_refused_with_the_reason() {
     let gate = gate();
     for (case, (password, reason)) in [
-        ("пароль123456789", SimplePasswordReason::KeyboardRow),
-        ("ПАРОЛЬ 123 456 789", SimplePasswordReason::KeyboardRow),
-        ("компания123456!", SimplePasswordReason::CommonWord),
-        ("Компании2026!!!", SimplePasswordReason::CommonWord),
-        ("йцукенгшщзхъфыва", SimplePasswordReason::KeyboardRow),
+        (
+            crate::test_text::get("layout_sequence"),
+            SimplePasswordReason::KeyboardRow,
+        ),
+        (
+            crate::test_text::get("keyboard_run"),
+            SimplePasswordReason::KeyboardRow,
+        ),
+        (
+            crate::test_text::get("common_word"),
+            SimplePasswordReason::CommonWord,
+        ),
+        (
+            crate::test_text::get("common_word_suffix"),
+            SimplePasswordReason::CommonWord,
+        ),
+        (
+            crate::test_text::get("keyboard_row"),
+            SimplePasswordReason::KeyboardRow,
+        ),
         ("qwertyuiopasdfgh", SimplePasswordReason::KeyboardRow),
         ("1q2w3e4r5t6y7u8i", SimplePasswordReason::KeyboardRow),
         ("111111111111112", SimplePasswordReason::Repetition),
-        ("абвабвабвабвабв", SimplePasswordReason::Repetition),
+        (
+            crate::test_text::get("repetition"),
+            SimplePasswordReason::Repetition,
+        ),
         ("h7Kqh7Kqh7Kqh7Kq", SimplePasswordReason::Repetition),
-        ("абвгдежзиклмнопр", SimplePasswordReason::Sequence),
+        (
+            crate::test_text::get("sequence"),
+            SimplePasswordReason::Sequence,
+        ),
         (
             "Northwind2026Northwind2026",
             SimplePasswordReason::AccountOrService,
@@ -108,14 +132,32 @@ async fn guessable_passwords_are_refused_with_the_reason() {
         ),
         // The same keys with the other layout switched on.
         ("gfhjkmgfhjkm2026", SimplePasswordReason::CommonWord),
-        ("зфыыцщкв12345678", SimplePasswordReason::KeyboardRow),
+        (
+            crate::test_text::get("keyboard_run_alt"),
+            SimplePasswordReason::KeyboardRow,
+        ),
         // Kazakh words, and the Kazakh letters of the digit row.
-        ("Кітапхана2026Кітапхана", SimplePasswordReason::CommonWord),
-        ("құпиясөз1234567", SimplePasswordReason::CommonWord),
-        ("Қазақстан2026!!", SimplePasswordReason::CommonWord),
-        ("әіңғүұқөһқұүғңіә", SimplePasswordReason::KeyboardRow),
-        ("махаббатәіңғүұқөһ", SimplePasswordReason::KeyboardRow),
-        // `кітап` typed with the Latin layout on: `і` is the key of the digit 3.
+        (
+            crate::test_text::get("common_word_alt"),
+            SimplePasswordReason::CommonWord,
+        ),
+        (
+            crate::test_text::get("common_word_alt_suffix"),
+            SimplePasswordReason::CommonWord,
+        ),
+        (
+            crate::test_text::get("common_word_variant"),
+            SimplePasswordReason::CommonWord,
+        ),
+        (
+            crate::test_text::get("keyboard_row_alt"),
+            SimplePasswordReason::KeyboardRow,
+        ),
+        (
+            crate::test_text::get("keyboard_column"),
+            SimplePasswordReason::KeyboardRow,
+        ),
+        // The Kazakh word for book typed in the Latin layout. Cyrillic i uses the digit 3 key.
         ("r3nfgr3nfg2026-2027", SimplePasswordReason::CommonWord),
         ("password123456789", SimplePasswordReason::KeyboardRow),
         ("123456789012345", SimplePasswordReason::KeyboardRow),
@@ -178,9 +220,9 @@ async fn ordinary_phrases_and_long_passwords_are_admitted_and_hashed() {
     let long = "alpha-bravo-charlie-delta-echo-foxtrot-golf-hotel-india-juliet-kilo-1234";
     assert!(long.chars().count() >= 64);
     for password in [
-        "мама мыла раму утром",
-        "пароль солнце привет дракон",
-        "қызыл алма көк аспан",
+        crate::test_text::get("ordinary_phrase"),
+        crate::test_text::get("second_ordinary_phrase"),
+        crate::test_text::get("third_ordinary_phrase"),
         "copper lantern quiet river",
         "h7Kq!x9Lw2#pVz4",
         "caf\u{e9}-secure-passphrase-2026",
@@ -213,9 +255,9 @@ async fn ordinary_phrases_and_long_passwords_are_admitted_and_hashed() {
 #[tokio::test]
 async fn one_unicode_form_for_the_list_and_the_hash() {
     let gate = gate();
-    // `й` as one code point and as `и` with a combining breve.
-    let composed = "широка страна моя родной край";
-    let decomposed = composed.replace('й', "и\u{306}");
+    // Cyrillic short i as a single code point and as Cyrillic i followed by a combining breve.
+    let composed = crate::test_text::get("composed_phrase");
+    let decomposed = composed.replace('\u{0439}', crate::test_text::get("decomposed_letter"));
     assert_ne!(composed, decomposed);
 
     let dir = TempDir::new();
@@ -237,8 +279,8 @@ async fn one_unicode_form_for_the_list_and_the_hash() {
     }
     // Case and spaces stay a part of the password, for the list and for the hash alike.
     for other in [
-        "Широка страна моя родной край",
-        "широка  страна моя родной край",
+        crate::test_text::get("long_phrase"),
+        crate::test_text::get("second_long_phrase"),
     ] {
         let admitted = strict
             .admit(&SecretString::new(other), &NO_MFA)
@@ -308,7 +350,12 @@ async fn a_project_sets_its_own_smallest_length_but_not_below_8() {
         async move { gate.admit(&typed, &ctx).await.is_ok() }
     };
     // 8, 9, 14, and 15 characters. The length is counted in characters, not in bytes.
-    let words = ["жук-7рой", "жук-7рой!", "copper lantern", "copper lantern!"];
+    let words = [
+        crate::test_text::get("project_term"),
+        crate::test_text::get("project_term_variant"),
+        "copper lantern",
+        "copper lantern!",
+    ];
     for (min, single, second) in [
         (None, [false, false, false, true], [true; 4]),
         (Some(8), [true; 4], [true; 4]),
@@ -357,7 +404,7 @@ async fn a_refusal_never_repeats_the_password_or_the_account() {
         contextual_terms: vec!["fixture.bot@accounts.test"],
     };
     for password in [
-        "пароль123456789",
+        crate::test_text::get("layout_sequence"),
         "Northwind2026Northwind2026",
         "fixture.bot@accounts.test-7",
         "every good boy deserves fudge",
@@ -370,7 +417,7 @@ async fn a_refusal_never_repeats_the_password_or_the_account() {
         for text in [err.to_string(), format!("{err:?}"), err.code().to_owned()] {
             let text = text.to_lowercase();
             for secret in [
-                "пароль",
+                crate::test_text::get("long_input"),
                 "123",
                 "northwind",
                 "fixture",

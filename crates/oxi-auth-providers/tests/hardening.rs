@@ -3,6 +3,9 @@
 //! 2. OAuth/OIDC/Apple Private Relay/PKCE/nonce/clock/Telegram auth_date & replay hardening.
 //! 3. Password pool overload/Debug isolation and breached password file crafted-header & concurrency safety.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 #[path = "fakes/idp.rs"]
 mod idp;
 
@@ -752,8 +755,8 @@ async fn password_pool_and_breach_file_handle_overload_crafted_headers_and_debug
 
     // Confirm password_key stays deterministic and panic-free on empty/UTF-8/long inputs.
     assert_eq!(
-        password_key(&SecretString::new("қазақша-пароль-2026")),
-        password_key(&SecretString::new("қазақша-пароль-2026"))
+        password_key(&SecretString::new(crate::test_text::get("provider_input"))),
+        password_key(&SecretString::new(crate::test_text::get("provider_input")))
     );
 
     let _ = fs::remove_dir_all(&tmp);

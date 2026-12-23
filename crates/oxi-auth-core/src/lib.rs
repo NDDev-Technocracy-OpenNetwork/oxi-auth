@@ -4,6 +4,10 @@
 //! All external I/O, persistence, caching, HTTP, and cryptographic offloading occur through
 //! the typed RPITIT / `dynosaur` hexagonal ports in [`ports`].
 
+#[cfg(test)]
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 pub mod access_key;
 pub mod address_code;
 pub mod audit;

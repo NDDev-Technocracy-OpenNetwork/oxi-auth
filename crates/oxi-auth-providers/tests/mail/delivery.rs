@@ -18,31 +18,33 @@ async fn letters_arrive_whole_in_three_languages() {
     let expected = [
         (
             "kk",
-            "Кітапхана: кіру коды",
-            "Сәлеметсіз бе, Робот Үлгі!",
-            "Код 10 минут жарамды.",
+            crate::test_text::get("mail_subject_ru"),
+            crate::test_text::get("mail_greeting_ru"),
+            crate::test_text::get("mail_validity_ru"),
         ),
         (
             "ru",
-            "Кітапхана: код для входа",
-            "Здравствуйте, Робот Үлгі!",
-            "Код действует 10 минут.",
+            crate::test_text::get("mail_subject_kk"),
+            crate::test_text::get("mail_greeting_kk"),
+            crate::test_text::get("mail_validity_kk"),
         ),
         (
             "en",
-            "Кітапхана: sign-in code",
-            "Hello, Робот Үлгі!",
+            crate::test_text::get("mail_subject_en"),
+            crate::test_text::get("mail_greeting_en"),
             "The code is valid for 10 minutes.",
         ),
     ];
     for (tag, subject, hello, validity) in expected {
         let mut mail = code_mail(tag);
-        mail.data = mail.data.text("person_name", "Робот Үлгі");
+        mail.data = mail
+            .data
+            .text("person_name", crate::test_text::get("mail_recipient"));
         sender.send(&mail).await.unwrap();
 
         let letter = server.latest().await;
         assert_eq!(letter["Subject"], subject);
-        assert_eq!(letter["From"]["Name"], "Кітапхана");
+        assert_eq!(letter["From"]["Name"], crate::test_text::get("project"));
         assert_eq!(letter["From"]["Address"], "no-reply@one.example");
         assert_eq!(letter["To"][0]["Address"], READER);
         for part in ["Text", "HTML"] {
@@ -85,15 +87,31 @@ async fn every_kind_of_letter_can_be_sent() {
     let sender = sender(server.settings());
     let code = MailData::new().text("code", CODE).number("minutes", 1);
     let letters = [
-        (MailKind::SECOND_FACTOR_CODE, code.clone(), "1 минуту"),
-        (MailKind::ADDRESS_CODE, code.clone(), "1 минуту"),
-        (MailKind::MERGE_CODE, code.clone(), "1 минуту"),
-        (MailKind::PASSWORD_RESET, code, "1 минуту"),
+        (
+            MailKind::SECOND_FACTOR_CODE,
+            code.clone(),
+            crate::test_text::get("code_subject"),
+        ),
+        (
+            MailKind::ADDRESS_CODE,
+            code.clone(),
+            crate::test_text::get("code_subject"),
+        ),
+        (
+            MailKind::MERGE_CODE,
+            code.clone(),
+            crate::test_text::get("code_subject"),
+        ),
+        (
+            MailKind::PASSWORD_RESET,
+            code,
+            crate::test_text::get("code_subject"),
+        ),
         (
             MailKind::INVITATION,
             MailData::new()
                 .text("link", "https://one.example/join?a=1&b=2")
-                .text("inviter_name", "Ерлан")
+                .text("inviter_name", crate::test_text::get("inviting_party"))
                 .number("days", 3),
             "https://one.example/join?a=1&b=2",
         ),
@@ -101,8 +119,8 @@ async fn every_kind_of_letter_can_be_sent() {
             MailKind::SECURITY_ALERT,
             MailData::new()
                 .text("event", "password_changed")
-                .text("time", "22 декабря, 10:15"),
-            "Пароль вашей учётной записи изменён.",
+                .text("time", crate::test_text::get("alert_detail")),
+            crate::test_text::get("alert_text"),
         ),
     ];
     for (kind, data, wanted) in letters {
@@ -130,12 +148,15 @@ async fn settings_come_from_the_deepest_place_that_has_them() {
         place: Some(place),
         kind: MailKind::SIGN_IN_CODE,
         language: language("ru"),
-        subject: "Ваш билет в личный кабинет".to_owned(),
+        subject: crate::test_text::get("custom_subject").to_owned(),
         text: format!("{text}: {{{{ code }}}}"),
         html: format!("<p>{text}: {{{{ code }}}}</p>"),
     };
-    templates.push(own_text(theatre, "Код театра"));
-    templates.push(own_text(box_office, "Код кассы"));
+    templates.push(own_text(theatre, crate::test_text::get("theatre_text")));
+    templates.push(own_text(
+        box_office,
+        crate::test_text::get("box_office_text"),
+    ));
     let languages = BTreeMap::from([(theatre, language("ru")), (stage, language("en"))]);
 
     let mut config = config(MailServer::Smtp(project_server.settings()));
@@ -144,12 +165,21 @@ async fn settings_come_from_the_deepest_place_that_has_them() {
         "theatre".to_owned(),
         MailServer::Smtp(theatre_server.settings()),
     );
-    config
-        .places
-        .insert(theatre, settings("Театр", "hello@two.example", "theatre"));
+    config.places.insert(
+        theatre,
+        settings(
+            crate::test_text::get("venue"),
+            "hello@two.example",
+            "theatre",
+        ),
+    );
     config.places.insert(
         box_office,
-        settings("Касса", "tickets@two.example", "theatre"),
+        settings(
+            crate::test_text::get("box_office_name"),
+            "tickets@two.example",
+            "theatre",
+        ),
     );
     let sender = ProjectMailSender::new(config).unwrap();
 
@@ -171,7 +201,10 @@ async fn settings_come_from_the_deepest_place_that_has_them() {
     // The branch has its own sender and text, but the language of the theatre.
     let (from, text) = send(theatre_place().child(box_office), None, &theatre_server).await;
     assert_eq!(from, "tickets@two.example");
-    assert!(text.contains("Код кассы"), "{text}");
+    assert!(
+        text.contains(crate::test_text::get("box_office_text")),
+        "{text}"
+    );
     // The branch has only a language: the sender is the theatre's.
     let (from, text) = send(theatre_place().child(stage), None, &theatre_server).await;
     assert_eq!(from, "hello@two.example");
@@ -180,14 +213,23 @@ async fn settings_come_from_the_deepest_place_that_has_them() {
     let nothing = theatre_place().child(stage).child(Uuid::now_v7());
     let (from, text) = send(nothing, Some("ru-KZ"), &theatre_server).await;
     assert_eq!(from, "hello@two.example");
-    assert!(text.contains("Код театра"), "{text}");
+    assert!(
+        text.contains(crate::test_text::get("theatre_text")),
+        "{text}"
+    );
     // The theatre has replaced the Russian text only, so Kazakh comes from the project.
     let (_, text) = send(theatre_place(), Some("kk"), &theatre_server).await;
-    assert!(text.contains("Кіру коды"), "{text}");
+    assert!(
+        text.contains(crate::test_text::get("project_text")),
+        "{text}"
+    );
     // Another organization has nothing: the project writes, in its first language.
     let (from, text) = send(MailPlace::root(museum), Some("fr"), &project_server).await;
     assert_eq!(from, "no-reply@one.example");
-    assert!(text.contains("Кіру коды"), "{text}");
+    assert!(
+        text.contains(crate::test_text::get("project_text")),
+        "{text}"
+    );
 
     assert_eq!(theatre_server.count().await, 4);
     assert_eq!(project_server.count().await, 1);

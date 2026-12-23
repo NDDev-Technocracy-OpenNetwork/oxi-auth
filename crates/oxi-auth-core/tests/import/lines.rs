@@ -23,7 +23,7 @@ fn full() -> Value {
             { "kind": "phone", "value": "8 771 000 99 98", "proved_at": "2021-03-04T09:00:00Z" },
             { "kind": "email", "value": "old@example.org", "use": "former",
               "proved_at": "2021-03-04T09:00:00Z" },
-            { "kind": "email", "value": "имя@example.org", "proved_at": null },
+            { "kind": "email", "value": crate::test_text::get("import_contact"), "proved_at": null },
         ],
         "password_hash": "!erased:1",
         "memberships": [],

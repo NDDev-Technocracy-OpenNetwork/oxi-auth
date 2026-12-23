@@ -95,14 +95,20 @@ fn a_key_is_a_digest_and_nothing_else() {
 fn a_subject_name_has_no_room_for_a_person() {
     let key = |kind: &str, id: &str| SubjectKey::new(&path(111), kind.to_owned(), id.to_owned());
     assert!(key("trial", "019b4c1e-7a55-7c3f:A_1.2").is_ok());
-    for kind in ["", "Trial", "a trial", "дело", &"a".repeat(65)] {
+    for kind in [
+        "",
+        "Trial",
+        "a trial",
+        crate::test_text::get("delegation_kind"),
+        &"a".repeat(65),
+    ] {
         assert_eq!(key(kind, "1"), Err(KeyError::BadKind), "{kind}");
     }
     for id in [
         "",
         "reader@example.org",
         "+12025550100",
-        "Үлгі",
+        crate::test_text::get("short_name"),
         "a b",
         &"1".repeat(129),
     ] {

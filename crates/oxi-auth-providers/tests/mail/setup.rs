@@ -49,7 +49,11 @@ pub fn config(server: MailServer) -> MailConfig {
         residency: ResidencyProfile::Gdpr,
         templates: MailTemplates::new(rules(), BTreeMap::new(), &project_templates()).unwrap(),
         servers: BTreeMap::from([("main".to_owned(), server)]),
-        project: Some(settings("Кітапхана", "no-reply@one.example", "main")),
+        project: Some(settings(
+            crate::test_text::get("project"),
+            "no-reply@one.example",
+            "main",
+        )),
         places: BTreeMap::new(),
     }
 }

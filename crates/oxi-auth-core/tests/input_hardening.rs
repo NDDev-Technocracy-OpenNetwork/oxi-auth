@@ -1,6 +1,9 @@
 //! Contract tests guarding domain inputs and passwords against DoS, control/bidi injection,
 //! and Unicode/case canonicalization bypasses.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -317,8 +320,8 @@ fn people_places_orgs_agents_roles_and_reasons_reject_control_bidi_and_length_do
 
     // Legitimate Kazakh, Cyrillic, Latin, and Persian ZWNJ names stay accepted.
     assert_eq!(
-        validate_display_name(" Үлгі Т'ест-Unit ").unwrap(),
-        "Үлгі Т'ест-Unit"
+        validate_display_name(crate::test_text::get("padded_full_name")).unwrap(),
+        crate::test_text::get("trimmed_full_name")
     );
     assert_eq!(
         validate_display_name("نم\u{200c}ونه").unwrap(),
@@ -326,7 +329,7 @@ fn people_places_orgs_agents_roles_and_reasons_reject_control_bidi_and_length_do
     );
     assert_eq!(validate_locale("kk-KZ").unwrap().as_str(), "kk-kz");
     assert!(
-        NewName::new("Үлгі Профиль", true)
+        NewName::new(crate::test_text::get("display_name"), true)
             .unwrap()
             .validate()
             .is_ok()
@@ -335,7 +338,7 @@ fn people_places_orgs_agents_roles_and_reasons_reject_control_bidi_and_length_do
         NewOrganization {
             tenant_id: org_id,
             kind: "library".to_owned(),
-            name: "Учебная организация".to_owned(),
+            name: crate::test_text::get("service_name").to_owned(),
             allow_self_signup: false,
         }
         .validate()
@@ -346,7 +349,7 @@ fn people_places_orgs_agents_roles_and_reasons_reject_control_bidi_and_length_do
             id: place_id,
             parent_id: org_id,
             kind: "branch".to_owned(),
-            name: "Филиал №1".to_owned(),
+            name: crate::test_text::get("place_name").to_owned(),
         }
         .validate()
         .is_ok()
@@ -474,7 +477,12 @@ fn people_places_orgs_agents_roles_and_reasons_reject_control_bidi_and_length_do
     }
 
     // Excess length & megabyte whitespace-padding DoS rejected cleanly (without echoing input).
-    assert!(validate_display_name(&"я".repeat(MAX_DISPLAY_NAME_CHARS + 1)).is_err());
+    assert!(
+        validate_display_name(
+            &crate::test_text::get("wide_character").repeat(MAX_DISPLAY_NAME_CHARS + 1)
+        )
+        .is_err()
+    );
     assert!(validate_display_name(&format!("{}Ok", " ".repeat(2048))).is_err());
     assert!(
         NewOrganization {
@@ -664,7 +672,7 @@ fn suggested_name_strips_bidi_and_caps_huge_inputs() {
     let payload = serde_json::json!({
         "name": {
             "firstName": "Label\u{202e}\u{2028}\u{2029}\u{0085}\0\r\nEnd",
-            "lastName": "я".repeat(50_000)
+            "lastName": crate::test_text::get("wide_character").repeat(50_000)
         }
     })
     .to_string();

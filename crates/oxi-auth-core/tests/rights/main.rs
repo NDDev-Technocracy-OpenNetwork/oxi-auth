@@ -3,6 +3,9 @@
 //! Random runs start from a new number every time and print it on a failure. To repeat one:
 //! `RIGHTS_SEED=<number> RIGHTS_QUESTIONS=1 cargo test -p oxi-auth-core --test rights`.
 
+#[path = "../../../../tests/i18n/mod.rs"]
+mod test_text;
+
 mod adapter;
 mod agent;
 mod answers;

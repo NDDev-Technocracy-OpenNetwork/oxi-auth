@@ -1,6 +1,9 @@
 //! The real server binary and its file of breached passwords. Everything here is decided before
 //! the first connection to a database.
 
+#[path = "../../../tests/i18n/mod.rs"]
+mod test_text;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -135,8 +138,11 @@ fn the_first_owner_password_is_checked_like_any_other() {
         ))
     };
     for (password, reason) in [
-        ("пароль123456789", "keyboard"),
-        ("компания123456", "common words"),
+        (crate::test_text::get("layout_sequence"), "keyboard"),
+        (
+            crate::test_text::get("second_layout_sequence"),
+            "common words",
+        ),
         ("111111111111112", "repeats"),
         ("Northwind2026", "name of the account or the service"),
         ("Northwind2026Club", "name of the account or the service"),

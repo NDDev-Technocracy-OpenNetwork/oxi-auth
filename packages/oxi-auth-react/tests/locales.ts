@@ -102,3 +102,18 @@ export const TR_AUTH_MESSAGES: AuthMessages = extendMessages(EN_AUTH_MESSAGES, {
 });
 
 export const REFERENCE_AUTH_DICTIONARIES: AuthMessageDictionaries = builtInAuthMessages;
+
+// Localized values and character patterns for the client and message tests.
+export const LOCALE_EXAMPLES = {
+  invalidLocale: "қазақ",
+  invalidLocaleVariant: "ru-КЗ",
+  signInTitle: "Вход в портал",
+  notice: "Правила пользования сервисом.",
+  permission: "Публикация книг",
+  incorrectCredentials: "Проверьте читательский билет и пароль.",
+  originalTitle: "Вход в систему",
+  invalidTag: "ru-КЗ",
+  codeTopic: /код|code|kod/i,
+  robotTopic: /робот|robot/i,
+  kazakhLetters: /[әіңғүұқөһ]/i,
+} as const;
