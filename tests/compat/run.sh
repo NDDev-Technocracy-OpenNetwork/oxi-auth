@@ -6,12 +6,60 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-# A directory of its own: `cargo` tells the two sources apart only by the age of their files, so in
-# a shared one it could take the server of one release for the other, here or in a later build.
-target="${CARGO_TARGET_DIR:-$PWD/target}/compat"
+# A directory of its own outside `$PWD/target`: `cargo` tells the two sources apart only by the age
+# of their files, and keeping compat build artifacts out of `$PWD/target` avoids bloating CI caches.
+target="${OXI_AUTH_COMPAT_TARGET_DIR:-${RUNNER_TEMP:-/tmp}/oxi-auth-compat-target}"
 mkdir -p "$target"
 work="$(mktemp -d "$target/pair.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
+
+sha256_hash() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$@"
+    else
+        shasum -a 256 "$@"
+    fi
+}
+
+sha256_check() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum --check --status "$@"
+    else
+        shasum -a 256 -c -s "$@"
+    fi
+}
+
+verify_cached_old() {
+    local dir="$1"
+    [[ -f "$dir/SHA256SUMS" && -x "$dir/oxi-auth-server" && -f "$dir/breached.bin" && -d "$dir/migrations" ]] || return 1
+    (
+        cd "$dir" || exit 1
+        sha256_check SHA256SUMS || exit 1
+        local actual expected
+        actual="$(find oxi-auth-server breached.bin migrations -type f | LC_ALL=C sort)"
+        expected="$(sed -E 's/^[0-9a-f]+[[:space:]]+\*?//' SHA256SUMS)"
+        [[ -n "$actual" && "$actual" == "$expected" ]]
+    )
+}
+
+store_cached_old() {
+    local cache_root="$1" cache_key="$2" src="$3"
+    local cache_entry="${cache_root}/${cache_key}" stage
+    mkdir -p "$cache_root"
+    stage="$(mktemp -d "${cache_root}/.stage.XXXXXX")"
+    cp "$src/oxi-auth-server" "$stage/"
+    cp "$src/breached.bin" "$stage/"
+    cp -r "$src/migrations" "$stage/migrations"
+    (
+        cd "$stage" || exit 1
+        find oxi-auth-server breached.bin migrations -type f | LC_ALL=C sort | while IFS= read -r file; do
+            sha256_hash "$file"
+        done > SHA256SUMS
+    )
+    rm -rf "$cache_entry"
+    mv "$stage" "$cache_entry"
+    find "$cache_root" -mindepth 1 -maxdepth 1 ! -name "$cache_key" -exec rm -rf {} +
+}
 
 # Read a source tree as tar and build it. Everything a release brings along goes to $work/<name>:
 # the server, its list of breached passwords, its migrations.
@@ -85,7 +133,27 @@ fi
 
 if [[ -n "$previous" ]]; then
     echo "compat: release $previous and this commit"
-    git archive "$previous" | build old
+    if [[ -n "${OXI_AUTH_COMPAT_OLD_CACHE_DIR:-}" ]]; then
+        mkdir -p "$OXI_AUTH_COMPAT_OLD_CACHE_DIR"
+        cache_root="$(cd "$OXI_AUTH_COMPAT_OLD_CACHE_DIR" && pwd -P)"
+        prev_commit="$(git rev-parse "${previous}^{commit}")"
+        rustc_hash="$({ uname -s -m; rustc -Vv; } | sha256_hash | awk '{print $1}')"
+        cache_key="${prev_commit}-${rustc_hash:0:16}"
+        cache_entry="${cache_root}/${cache_key}"
+        if verify_cached_old "$cache_entry"; then
+            echo "compat: reusing verified cached $previous ($prev_commit)"
+            mkdir -p "$work/old"
+            cp "$cache_entry/oxi-auth-server" "$work/old/"
+            cp "$cache_entry/breached.bin" "$work/old/"
+            cp -r "$cache_entry/migrations" "$work/old/migrations"
+        else
+            rm -rf "$cache_entry"
+            git archive "$previous" | build old
+            store_cached_old "$cache_root" "$cache_key" "$work/old"
+        fi
+    else
+        git archive "$previous" | build old
+    fi
 else
     echo "compat: this commit and this commit with probe.sql"
     this_commit | build old
